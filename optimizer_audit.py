@@ -36,36 +36,43 @@ def sort_rows(rows: list[tuple[Any, ...]]) -> list[list[Any]]:
     return [list(r) for r in sorted(rows, key=row_key)]
 
 
+def rows_meet(expected: str, rows: dict[str, Any]) -> bool:
+    """True when both engines' rows stand in `expected` to each other.
+
+    `expected` is ``matched`` (original and rewritten rows are equal) or
+    ``diverged`` (they are not). `rows` is one counterexample's result:
+    ``sqlite_orig``, ``sqlite_naive``, ``duckdb_orig``, and ``duckdb_naive``.
+    """
+    if expected not in {"matched", "diverged"}:
+        raise ValueError(f"expected relationship must be 'matched' or 'diverged', not {expected!r}")
+    sqlite_same = rows["sqlite_orig"] == rows["sqlite_naive"]
+    duck_same = rows["duckdb_orig"] == rows["duckdb_naive"]
+    want_same = expected == "matched"
+    return sqlite_same is want_same and duck_same is want_same
+
+
 def compare_engines(
     ddl: list[str],
     original_sql: str,
     naive_sql: str,
     *,
-    matched: bool = False,
+    expected: str,
 ) -> tuple[dict[str, Any], sqlite3.Connection, duckdb.DuckDBPyConnection]:
     """Run one counterexample's SQL and DDL on SQLite and DuckDB.
 
-    `matched` records agreement; otherwise the record records divergence.
-    The connections are the databases the statements ran on.
+    `expected` is the relationship the rewrite should have. `rows_meet` checks
+    that relationship against the row result. The connections are the databases
+    the statements ran on.
     """
     sqlite_conn = build_sqlite_db(ddl)
     duck_conn = build_duckdb_db(ddl)
-    sqlite_orig = run_sql_sqlite(sqlite_conn, original_sql)
-    sqlite_naive = run_sql_sqlite(sqlite_conn, naive_sql)
-    duck_orig = run_sql_duckdb(duck_conn, original_sql)
-    duck_naive = run_sql_duckdb(duck_conn, naive_sql)
     record: dict[str, Any] = {
-        "sqlite_orig": sqlite_orig,
-        "sqlite_naive": sqlite_naive,
-        "duckdb_orig": duck_orig,
-        "duckdb_naive": duck_naive,
+        "sqlite_orig": run_sql_sqlite(sqlite_conn, original_sql),
+        "sqlite_naive": run_sql_sqlite(sqlite_conn, naive_sql),
+        "duckdb_orig": run_sql_duckdb(duck_conn, original_sql),
+        "duckdb_naive": run_sql_duckdb(duck_conn, naive_sql),
     }
-    if matched:
-        record["sqlite_matched"] = sqlite_orig == sqlite_naive
-        record["duckdb_matched"] = duck_orig == duck_naive
-    else:
-        record["sqlite_diverged"] = sqlite_orig != sqlite_naive
-        record["duckdb_diverged"] = duck_orig != duck_naive
+    record["meets_expected"] = rows_meet(expected, record)
     return record, sqlite_conn, duck_conn
 
 
@@ -244,9 +251,9 @@ def audit_ten_rules() -> list[dict[str, Any]]:
     r1_orig = "SELECT l.x FROM l WHERE l.x NOT IN (SELECT r.y FROM r)"
     r1_naive = "SELECT l.x FROM l WHERE NOT EXISTS (SELECT 1 FROM r WHERE r.y = l.x)"
 
-    r1_subq, sq_r1, dk_r1 = compare_engines(r1_ddl_subq_null, r1_orig, r1_naive)
-    r1_out, _, _ = compare_engines(r1_ddl_outer_null, r1_orig, r1_naive)
-    r1_nn, _, _ = compare_engines(r1_ddl_not_null, r1_orig, r1_naive, matched=True)
+    r1_subq, sq_r1, dk_r1 = compare_engines(r1_ddl_subq_null, r1_orig, r1_naive, expected="diverged")
+    r1_out, _, _ = compare_engines(r1_ddl_outer_null, r1_orig, r1_naive, expected="diverged")
+    r1_nn, _, _ = compare_engines(r1_ddl_not_null, r1_orig, r1_naive, expected="matched")
 
     results.append(
         {
@@ -265,16 +272,19 @@ def audit_ten_rules() -> list[dict[str, Any]]:
                 "counterexample_outer_null": r1_out,
                 "gated_not_null": r1_nn,
                 "matches_lean_4": (
-                    r1_subq["sqlite_orig"] == []
+                    r1_subq["meets_expected"]
+                    and r1_subq["sqlite_orig"] == []
                     and r1_subq["sqlite_naive"] == [[1], [3]]
                     and r1_subq["duckdb_orig"] == []
                     and r1_subq["duckdb_naive"] == [[1], [3]]
+                    and r1_out["meets_expected"]
                     and r1_out["sqlite_orig"] == []
                     and r1_out["sqlite_naive"] == [[None]]
                     and r1_out["duckdb_orig"] == []
                     and r1_out["duckdb_naive"] == [[None]]
-                    and r1_nn["sqlite_orig"] == r1_nn["sqlite_naive"] == [[1], [3]]
-                    and r1_nn["duckdb_orig"] == r1_nn["duckdb_naive"] == [[1], [3]]
+                    and r1_nn["meets_expected"]
+                    and r1_nn["sqlite_orig"] == [[1], [3]]
+                    and r1_nn["duckdb_orig"] == [[1], [3]]
                 ),
             },
             "sqlglot_audit": run_sqlglot_suite(
@@ -299,8 +309,8 @@ def audit_ten_rules() -> list[dict[str, Any]]:
     r2_orig = "SELECT COUNT(*) AS c FROM t"
     r2_naive = "SELECT COUNT(t.col) AS c FROM t"
 
-    r2_null, sq_r2, dk_r2 = compare_engines(r2_ddl_null, r2_orig, r2_naive)
-    r2_nn, _, _ = compare_engines(r2_ddl_nn, r2_orig, r2_naive, matched=True)
+    r2_null, sq_r2, dk_r2 = compare_engines(r2_ddl_null, r2_orig, r2_naive, expected="diverged")
+    r2_nn, _, _ = compare_engines(r2_ddl_nn, r2_orig, r2_naive, expected="matched")
 
     results.append(
         {
@@ -314,12 +324,14 @@ def audit_ten_rules() -> list[dict[str, Any]]:
                 "counterexample_nullable": r2_null,
                 "gated_not_null": r2_nn,
                 "matches_lean_4": (
-                    r2_null["sqlite_orig"] == [[3]]
+                    r2_null["meets_expected"]
+                    and r2_null["sqlite_orig"] == [[3]]
                     and r2_null["sqlite_naive"] == [[2]]
                     and r2_null["duckdb_orig"] == [[3]]
                     and r2_null["duckdb_naive"] == [[2]]
-                    and r2_nn["sqlite_orig"] == r2_nn["sqlite_naive"] == [[3]]
-                    and r2_nn["duckdb_orig"] == r2_nn["duckdb_naive"] == [[3]]
+                    and r2_nn["meets_expected"]
+                    and r2_nn["sqlite_orig"] == [[3]]
+                    and r2_nn["duckdb_orig"] == [[3]]
                 ),
             },
             "sqlglot_audit": run_sqlglot_suite(
@@ -339,8 +351,8 @@ def audit_ten_rules() -> list[dict[str, Any]]:
     r3_where_orig = "SELECT t.id FROM t WHERE t.x <> t.y"
     r3_where_naive = "SELECT t.id FROM t WHERE NOT (t.x = t.y)"
 
-    r3_sel, sq_r3, dk_r3 = compare_engines(r3_ddl, r3_orig, r3_naive, matched=True)
-    r3_where, _, _ = compare_engines(r3_ddl, r3_where_orig, r3_where_naive, matched=True)
+    r3_sel, sq_r3, dk_r3 = compare_engines(r3_ddl, r3_orig, r3_naive, expected="matched")
+    r3_where, _, _ = compare_engines(r3_ddl, r3_where_orig, r3_where_naive, expected="matched")
 
     results.append(
         {
@@ -354,10 +366,10 @@ def audit_ten_rules() -> list[dict[str, Any]]:
                 "full_3vl_select": r3_sel,
                 "where_clause": r3_where,
                 "matches_lean_4": (
-                    r3_sel["sqlite_orig"] == r3_sel["sqlite_naive"]
-                    and r3_sel["duckdb_orig"] == r3_sel["duckdb_naive"]
-                    and r3_where["sqlite_orig"] == r3_where["sqlite_naive"] == [[2]]
-                    and r3_where["duckdb_orig"] == r3_where["duckdb_naive"] == [[2]]
+                    r3_sel["meets_expected"]
+                    and r3_where["meets_expected"]
+                    and r3_where["sqlite_orig"] == [[2]]
+                    and r3_where["duckdb_orig"] == [[2]]
                 ),
             },
             "sqlglot_audit": run_sqlglot_suite(
@@ -382,8 +394,8 @@ def audit_ten_rules() -> list[dict[str, Any]]:
     r4_orig = "SELECT t.id FROM t WHERE t.x = 5 OR t.x <> 5"
     r4_naive = "SELECT t.id FROM t WHERE TRUE"
 
-    r4_null, sq_r4, dk_r4 = compare_engines(r4_ddl_null, r4_orig, r4_naive)
-    r4_nn, _, _ = compare_engines(r4_ddl_nn, r4_orig, r4_naive, matched=True)
+    r4_null, sq_r4, dk_r4 = compare_engines(r4_ddl_null, r4_orig, r4_naive, expected="diverged")
+    r4_nn, _, _ = compare_engines(r4_ddl_nn, r4_orig, r4_naive, expected="matched")
 
     results.append(
         {
@@ -401,12 +413,14 @@ def audit_ten_rules() -> list[dict[str, Any]]:
                 "counterexample_nullable": r4_null,
                 "gated_not_null": r4_nn,
                 "matches_lean_4": (
-                    r4_null["sqlite_orig"] == [[1], [2]]
+                    r4_null["meets_expected"]
+                    and r4_null["sqlite_orig"] == [[1], [2]]
                     and r4_null["sqlite_naive"] == [[1], [2], [3]]
                     and r4_null["duckdb_orig"] == [[1], [2]]
                     and r4_null["duckdb_naive"] == [[1], [2], [3]]
-                    and r4_nn["sqlite_orig"] == r4_nn["sqlite_naive"] == [[1], [2]]
-                    and r4_nn["duckdb_orig"] == r4_nn["duckdb_naive"] == [[1], [2]]
+                    and r4_nn["meets_expected"]
+                    and r4_nn["sqlite_orig"] == [[1], [2]]
+                    and r4_nn["duckdb_orig"] == [[1], [2]]
                 ),
             },
             "sqlglot_audit": run_sqlglot_suite(
@@ -437,8 +451,8 @@ def audit_ten_rules() -> list[dict[str, Any]]:
     r5_orig = "SELECT l.id, r.val FROM l LEFT JOIN r ON l.k = r.k WHERE r.val = 99"
     r5_naive = "SELECT l.id, r.val FROM l LEFT JOIN r ON l.k = r.k AND r.val = 99"
 
-    r5_partial, sq_r5, dk_r5 = compare_engines(r5_ddl_partial, r5_orig, r5_naive)
-    r5_total, _, _ = compare_engines(r5_ddl_total, r5_orig, r5_naive, matched=True)
+    r5_partial, sq_r5, dk_r5 = compare_engines(r5_ddl_partial, r5_orig, r5_naive, expected="diverged")
+    r5_total, _, _ = compare_engines(r5_ddl_total, r5_orig, r5_naive, expected="matched")
 
     results.append(
         {
@@ -452,12 +466,14 @@ def audit_ten_rules() -> list[dict[str, Any]]:
                 "counterexample_outer_join": r5_partial,
                 "gated_total_match": r5_total,
                 "matches_lean_4": (
-                    r5_partial["sqlite_orig"] == [[1, 99]]
+                    r5_partial["meets_expected"]
+                    and r5_partial["sqlite_orig"] == [[1, 99]]
                     and r5_partial["sqlite_naive"] == [[1, 99], [2, None]]
                     and r5_partial["duckdb_orig"] == [[1, 99]]
                     and r5_partial["duckdb_naive"] == [[1, 99], [2, None]]
-                    and r5_total["sqlite_orig"] == r5_total["sqlite_naive"] == [[1, 99], [2, 99]]
-                    and r5_total["duckdb_orig"] == r5_total["duckdb_naive"] == [[1, 99], [2, 99]]
+                    and r5_total["meets_expected"]
+                    and r5_total["sqlite_orig"] == [[1, 99], [2, 99]]
+                    and r5_total["duckdb_orig"] == [[1, 99], [2, 99]]
                 ),
             },
             "sqlglot_audit": run_sqlglot_suite(
@@ -480,8 +496,8 @@ def audit_ten_rules() -> list[dict[str, Any]]:
     r6_sel_orig = "SELECT t.id, (t.x IN (2, NULL)) AS pred FROM t"
     r6_sel_naive = "SELECT t.id, (t.x = 2) AS pred FROM t"
 
-    r6_where, sq_r6, dk_r6 = compare_engines(r6_ddl, r6_where_orig, r6_where_naive, matched=True)
-    r6_sel, _, _ = compare_engines(r6_ddl, r6_sel_orig, r6_sel_naive)
+    r6_where, sq_r6, dk_r6 = compare_engines(r6_ddl, r6_where_orig, r6_where_naive, expected="matched")
+    r6_sel, _, _ = compare_engines(r6_ddl, r6_sel_orig, r6_sel_naive, expected="diverged")
 
     results.append(
         {
@@ -495,10 +511,10 @@ def audit_ten_rules() -> list[dict[str, Any]]:
                 "positive_where_clause": r6_where,
                 "raw_3vl_select_diverges": r6_sel,
                 "matches_lean_4": (
-                    r6_where["sqlite_orig"] == r6_where["sqlite_naive"] == [[2]]
-                    and r6_where["duckdb_orig"] == r6_where["duckdb_naive"] == [[2]]
-                    and r6_sel["sqlite_orig"] != r6_sel["sqlite_naive"]
-                    and r6_sel["duckdb_orig"] != r6_sel["duckdb_naive"]
+                    r6_where["meets_expected"]
+                    and r6_where["sqlite_orig"] == [[2]]
+                    and r6_where["duckdb_orig"] == [[2]]
+                    and r6_sel["meets_expected"]
                 ),
             },
             "sqlglot_audit": run_sqlglot_suite(
@@ -520,8 +536,8 @@ def audit_ten_rules() -> list[dict[str, Any]]:
     r7_naive = "SELECT t.id FROM t WHERE t.x <> 2"
     r7_gated_orig = "SELECT t.id FROM t WHERE t.x NOT IN (2)"
 
-    r7_null, sq_r7, dk_r7 = compare_engines(r7_ddl, r7_orig, r7_naive)
-    r7_gated, _, _ = compare_engines(r7_ddl, r7_gated_orig, r7_naive, matched=True)
+    r7_null, sq_r7, dk_r7 = compare_engines(r7_ddl, r7_orig, r7_naive, expected="diverged")
+    r7_gated, _, _ = compare_engines(r7_ddl, r7_gated_orig, r7_naive, expected="matched")
 
     results.append(
         {
@@ -539,12 +555,14 @@ def audit_ten_rules() -> list[dict[str, Any]]:
                 "counterexample_with_null_in_list": r7_null,
                 "gated_no_null_in_list": r7_gated,
                 "matches_lean_4": (
-                    r7_null["sqlite_orig"] == []
+                    r7_null["meets_expected"]
+                    and r7_null["sqlite_orig"] == []
                     and r7_null["sqlite_naive"] == [[1]]
                     and r7_null["duckdb_orig"] == []
                     and r7_null["duckdb_naive"] == [[1]]
-                    and r7_gated["sqlite_orig"] == r7_gated["sqlite_naive"] == [[1]]
-                    and r7_gated["duckdb_orig"] == r7_gated["duckdb_naive"] == [[1]]
+                    and r7_gated["meets_expected"]
+                    and r7_gated["sqlite_orig"] == [[1]]
+                    and r7_gated["duckdb_orig"] == [[1]]
                 ),
             },
             "sqlglot_audit": run_sqlglot_suite(
@@ -571,8 +589,8 @@ def audit_ten_rules() -> list[dict[str, Any]]:
     r8_where_orig = "SELECT t.id FROM t WHERE t.x BETWEEN t.a AND t.b"
     r8_where_naive = "SELECT t.id FROM t WHERE NOT (t.x < t.a OR t.x > t.b)"
 
-    r8_sel, sq_r8, dk_r8 = compare_engines(r8_ddl, r8_sel_orig, r8_sel_naive, matched=True)
-    r8_where, _, _ = compare_engines(r8_ddl, r8_where_orig, r8_where_naive, matched=True)
+    r8_sel, sq_r8, dk_r8 = compare_engines(r8_ddl, r8_sel_orig, r8_sel_naive, expected="matched")
+    r8_where, _, _ = compare_engines(r8_ddl, r8_where_orig, r8_where_naive, expected="matched")
 
     results.append(
         {
@@ -586,10 +604,10 @@ def audit_ten_rules() -> list[dict[str, Any]]:
                 "full_3vl_select": r8_sel,
                 "where_clause": r8_where,
                 "matches_lean_4": (
-                    r8_sel["sqlite_orig"] == r8_sel["sqlite_naive"]
-                    and r8_sel["duckdb_orig"] == r8_sel["duckdb_naive"]
-                    and r8_where["sqlite_orig"] == r8_where["sqlite_naive"] == [[1]]
-                    and r8_where["duckdb_orig"] == r8_where["duckdb_naive"] == [[1]]
+                    r8_sel["meets_expected"]
+                    and r8_where["meets_expected"]
+                    and r8_where["sqlite_orig"] == [[1]]
+                    and r8_where["duckdb_orig"] == [[1]]
                 ),
             },
             "sqlglot_audit": run_sqlglot_suite(
@@ -614,8 +632,8 @@ def audit_ten_rules() -> list[dict[str, Any]]:
     r9_orig = "SELECT t.id, COALESCE(t.x, 0) + t.y AS res FROM t"
     r9_naive = "SELECT t.id, COALESCE(t.x + t.y, 0) AS res FROM t"
 
-    r9_null, sq_r9, dk_r9 = compare_engines(r9_ddl_null, r9_orig, r9_naive)
-    r9_nn, _, _ = compare_engines(r9_ddl_nn, r9_orig, r9_naive, matched=True)
+    r9_null, sq_r9, dk_r9 = compare_engines(r9_ddl_null, r9_orig, r9_naive, expected="diverged")
+    r9_nn, _, _ = compare_engines(r9_ddl_nn, r9_orig, r9_naive, expected="matched")
 
     results.append(
         {
@@ -633,12 +651,12 @@ def audit_ten_rules() -> list[dict[str, Any]]:
                 "counterexample_nullable": r9_null,
                 "gated_not_null": r9_nn,
                 "matches_lean_4": (
-                    r9_null["sqlite_orig"] == [[1, 3], [2, None], [3, 6]]
+                    r9_null["meets_expected"]
+                    and r9_null["sqlite_orig"] == [[1, 3], [2, None], [3, 6]]
                     and r9_null["sqlite_naive"] == [[1, 0], [2, 0], [3, 6]]
                     and r9_null["duckdb_orig"] == [[1, 3], [2, None], [3, 6]]
                     and r9_null["duckdb_naive"] == [[1, 0], [2, 0], [3, 6]]
-                    and r9_nn["sqlite_orig"] == r9_nn["sqlite_naive"]
-                    and r9_nn["duckdb_orig"] == r9_nn["duckdb_naive"]
+                    and r9_nn["meets_expected"]
                 ),
             },
             "sqlglot_audit": run_sqlglot_suite(
@@ -663,8 +681,8 @@ def audit_ten_rules() -> list[dict[str, Any]]:
     r10_orig = "SELECT t.id FROM t WHERE t.x = t.x"
     r10_naive = "SELECT t.id FROM t WHERE TRUE"
 
-    r10_null, sq_r10, dk_r10 = compare_engines(r10_ddl_null, r10_orig, r10_naive)
-    r10_nn, _, _ = compare_engines(r10_ddl_nn, r10_orig, r10_naive, matched=True)
+    r10_null, sq_r10, dk_r10 = compare_engines(r10_ddl_null, r10_orig, r10_naive, expected="diverged")
+    r10_nn, _, _ = compare_engines(r10_ddl_nn, r10_orig, r10_naive, expected="matched")
 
     results.append(
         {
@@ -682,12 +700,14 @@ def audit_ten_rules() -> list[dict[str, Any]]:
                 "counterexample_nullable": r10_null,
                 "gated_not_null": r10_nn,
                 "matches_lean_4": (
-                    r10_null["sqlite_orig"] == [[1]]
+                    r10_null["meets_expected"]
+                    and r10_null["sqlite_orig"] == [[1]]
                     and r10_null["sqlite_naive"] == [[1], [2]]
                     and r10_null["duckdb_orig"] == [[1]]
                     and r10_null["duckdb_naive"] == [[1], [2]]
-                    and r10_nn["sqlite_orig"] == r10_nn["sqlite_naive"] == [[1], [2]]
-                    and r10_nn["duckdb_orig"] == r10_nn["duckdb_naive"] == [[1], [2]]
+                    and r10_nn["meets_expected"]
+                    and r10_nn["sqlite_orig"] == [[1], [2]]
+                    and r10_nn["duckdb_orig"] == [[1], [2]]
                 ),
             },
             "sqlglot_audit": run_sqlglot_suite(
