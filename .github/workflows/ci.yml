@@ -101,6 +101,11 @@ jobs:
           LEFT JOIN m ON s.id = m.id
           WHERE m.x NOT IN (SELECT y FROM r);
           EOF
+          cat <<'EOF' > /tmp/sql-gate-dogfood/multi_rule.sql
+          SELECT COUNT(m.x) FROM s LEFT JOIN m ON s.id = m.id;
+          SELECT s.id FROM s LEFT JOIN m ON s.id = m.id WHERE m.x = 99;
+          SELECT s.id FROM s WHERE s.id NOT IN (1, NULL);
+          EOF
 
       - id: sound
         name: Allow sound NOT NULL query
@@ -164,3 +169,49 @@ jobs:
           test "$STEP_OUTCOME" = "failure"
           test "$OUT_PASSED" = "false"
           test "$OUT_BLOCKED" = "1"
+
+      - id: multi_rule_all
+        name: Block multi-rule violations across rule02, rule05, and rule07
+        uses: ./
+        continue-on-error: true
+        with:
+          schema-file: /tmp/sql-gate-dogfood/schema.sql
+          sql-file: /tmp/sql-gate-dogfood/multi_rule.sql
+
+      - name: Assert multi-rule violations were blocked
+        shell: bash
+        env:
+          STEP_OUTCOME: ${{ steps.multi_rule_all.outcome }}
+          OUT_STATUS: ${{ steps.multi_rule_all.outputs.status }}
+          OUT_PASSED: ${{ steps.multi_rule_all.outputs.passed }}
+          OUT_CHECKED: ${{ steps.multi_rule_all.outputs.checked_count }}
+          OUT_BLOCKED: ${{ steps.multi_rule_all.outputs.blocked_count }}
+        run: |
+          set -euo pipefail
+          test "$STEP_OUTCOME" = "failure"
+          test "$OUT_STATUS" = "blocked"
+          test "$OUT_PASSED" = "false"
+          test "$OUT_CHECKED" = "3"
+          test "$OUT_BLOCKED" = "3"
+
+      - id: multi_rule_filtered
+        name: Pass multi-rule fixture when filtered to rule01 only
+        uses: ./
+        with:
+          schema-file: /tmp/sql-gate-dogfood/schema.sql
+          sql-file: /tmp/sql-gate-dogfood/multi_rule.sql
+          rules: "rule01"
+
+      - name: Assert rule01 filter passed with zero findings
+        shell: bash
+        env:
+          OUT_STATUS: ${{ steps.multi_rule_filtered.outputs.status }}
+          OUT_PASSED: ${{ steps.multi_rule_filtered.outputs.passed }}
+          OUT_CHECKED: ${{ steps.multi_rule_filtered.outputs.checked_count }}
+          OUT_BLOCKED: ${{ steps.multi_rule_filtered.outputs.blocked_count }}
+        run: |
+          set -euo pipefail
+          test "$OUT_STATUS" = "passed"
+          test "$OUT_PASSED" = "true"
+          test "$OUT_CHECKED" = "0"
+          test "$OUT_BLOCKED" = "0"

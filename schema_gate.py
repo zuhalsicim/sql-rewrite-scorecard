@@ -1,17 +1,12 @@
-"""Reject the Rule 1 rewrite unless both columns are schema NOT NULL, share a collation,
-and neither column is null-extended by an outer join.
+"""Check SQL queries against Lean 4-verified three-valued logic equivalence rules.
 
-SCORECARD.md already gives the two base-table NULL counterexamples. `NOT IN` to `NOT EXISTS`
-diverges when the subquery contains NULL (`L = [1, 2, 3]`, `R = [2, NULL]`)
-and when the outer column is NULL even if the subquery column is NOT NULL
-(`L = [NULL]`, `R = [2]`). A `NOT NULL` base-table column can still evaluate to `NULL`
-when its table sits on the null-producing side of a `LEFT`, `RIGHT`, or `FULL OUTER JOIN`,
-whether in the outer query or inside the `NOT IN` subquery.
-In SQLite, rewriting `l.x NOT IN (SELECT y FROM r)` to
-`NOT EXISTS (SELECT 1 FROM r WHERE r.y = l.x)` also swaps which column sits
-on the left of `=`, so mismatched column collations (such as `BINARY` vs
-`NOCASE`) can change query results even when both columns are `NOT NULL`.
-This gate blocks those cases. It does not try to decide any other SQL rewrite.
+Backed by constructive Lean 4.36.0 theorems in SqlScorecard/Rules.lean and SCORECARD.md:
+- rule01: NOT IN (SELECT ...) to NOT EXISTS under nullable, outer-join, and collation rules
+- rule02: COUNT(col) equivalence to COUNT(*) on nullable or outer-join null-extended columns
+- rule04: WHERE x = c OR x <> c (or !=) tautology elimination on nullable columns
+- rule05: OUTER JOIN ... WHERE <null-producing-side>.col <op> ... pushdown into ON
+- rule07: x NOT IN (..., NULL, ...) value lists containing NULL
+- rule10: WHERE x = x self-equality tautology on nullable or outer-join null-extended columns
 """
 
 from __future__ import annotations
@@ -22,9 +17,19 @@ import os
 import re
 import sqlite3
 import sys
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+SUPPORTED_RULES: tuple[str, ...] = (
+    "rule01",
+    "rule02",
+    "rule04",
+    "rule05",
+    "rule07",
+    "rule10",
+)
+_SUPPORTED_RULE_SET: frozenset[str] = frozenset(SUPPORTED_RULES)
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _COLL_ENC = re.compile(r"-(?:8|16le|16be)$", re.IGNORECASE)
@@ -37,6 +42,8 @@ _TOKEN_RE = re.compile(
     | (?P<DQUOTE>"(?:[^"]|"")*")
     | (?P<BQUOTE>`(?:[^`]|``)*`)
     | (?P<BRACKET>\[[^\]]*\])
+    | (?P<NUM>[0-9]+(?:\.[0-9]+)?)
+    | (?P<OP><>|!=|<=|>=|=|<|>)
     | (?P<WORD>[A-Za-z_][A-Za-z0-9_$]*)
     | (?P<PUNCT>[(),;.])
     | (?P<OTHER>.)
@@ -97,9 +104,66 @@ _FORBIDDEN_SCHEMA_ACTIONS = frozenset(
     }
 )
 
+_CLAUSE_STOP_KEYWORDS = frozenset(
+    {
+        "WHERE",
+        "GROUP",
+        "HAVING",
+        "WINDOW",
+        "ORDER",
+        "LIMIT",
+        "UNION",
+        "INTERSECT",
+        "EXCEPT",
+        "FETCH",
+        "OFFSET",
+        "FOR",
+    }
+)
+_COMPARISON_OPS = frozenset({"=", "<>", "!=", "<", "<=", ">", ">="})
+_FLIPPED_OPS: dict[str, str] = {
+    "=": "=",
+    "<>": "<>",
+    "!=": "!=",
+    "<": ">",
+    "<=": ">=",
+    ">": "<",
+    ">=": "<=",
+}
+
 _Token = tuple[str, str]
 _SourceRef = tuple[str | None, str]
 _ColumnRef = tuple[str | None, str]
+
+
+def parse_rules(rules_spec: str) -> frozenset[str]:
+    """Parse a comma-separated rule list or 'all' into validated rule IDs."""
+    raw = rules_spec.strip()
+    if not raw:
+        raise ValueError(f"Empty --rules specification. Supported rules: all, {', '.join(SUPPORTED_RULES)}.")
+    parts = [part.strip().lower() for part in raw.split(",")]
+    if any(not part for part in parts):
+        raise ValueError(
+            f"Malformed --rules specification {rules_spec!r}. Supported rules: all, {', '.join(SUPPORTED_RULES)}."
+        )
+    valid_tokens = _SUPPORTED_RULE_SET | {"all"}
+    unknown = [part for part in parts if part not in valid_tokens]
+    if unknown:
+        raise ValueError(
+            f"Unknown rule ID(s): {', '.join(unknown)}. Supported rules: all, {', '.join(SUPPORTED_RULES)}."
+        )
+    if "all" in parts:
+        return _SUPPORTED_RULE_SET
+    return frozenset(parts)
+
+
+def _normalize_rules(rules: Collection[str] | str | None) -> frozenset[str]:
+    if rules is None:
+        return _SUPPORTED_RULE_SET
+    if isinstance(rules, str):
+        return parse_rules(rules)
+    joined = ",".join(rules)
+    return parse_rules(joined)
 
 
 @dataclass(frozen=True)
@@ -118,9 +182,26 @@ class QueryFinding:
     allowed: bool
     reason: str
     query: str
+    rule: str = "rule01"
+    lean_theorem: str = ""
+
+    def display_expression(self) -> str:
+        if self.rule in ("rule01", "rule07"):
+            return f"{self.outer_column} NOT IN {self.inner_column}"
+        if self.rule == "rule02":
+            return f"COUNT({self.outer_column})"
+        if self.rule == "rule04":
+            return f"{self.outer_column} = {self.inner_column} OR {self.outer_column} <> {self.inner_column}"
+        if self.rule == "rule05":
+            return f"WHERE {self.outer_column} {self.inner_column}"
+        if self.rule == "rule10":
+            return f"{self.outer_column} = {self.inner_column}"
+        return f"{self.outer_column} {self.inner_column}".strip()
 
     def to_dict(self) -> dict[str, object]:
         return {
+            "rule": self.rule,
+            "lean_theorem": self.lean_theorem,
             "source": self.source,
             "statement_index": self.statement_index,
             "line": self.line,
@@ -155,8 +236,10 @@ class ScanReport:
     @property
     def summary(self) -> str:
         allowed_count = self.checked_count - self.blocked_count
-        noun = "subquery" if self.checked_count == 1 else "subqueries"
-        return f"Checked {self.checked_count} NOT IN {noun}: {allowed_count} allowed, {self.blocked_count} blocked."
+        noun = "check" if self.checked_count == 1 else "checks"
+        return (
+            f"Checked {self.checked_count} SQL rewrite {noun}: {allowed_count} allowed, {self.blocked_count} blocked."
+        )
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -167,6 +250,15 @@ class ScanReport:
             "summary": self.summary,
             "findings": [item.to_dict() for item in self.findings],
         }
+
+
+@dataclass(frozen=True)
+class _ColumnNullability:
+    label: str
+    is_not_null: bool
+    is_null_extended: bool
+    error: str | None
+    resolved_key: tuple[str, str, str | None] | None
 
 
 @dataclass(frozen=True)
@@ -922,7 +1014,7 @@ def _extract_select_target(branch: list[_Token]) -> _ColumnRef | None:
         and proj[-1][0] in ("WORD", "IDENT")
         and not _is_punct(proj, len(proj) - 2, ".")
         and (proj[-1][0] == "IDENT" or proj[-1][1].upper() not in _NON_ALIAS_KEYWORDS)
-        and (proj[-2][0] in ("WORD", "IDENT", "STR") or _is_punct(proj, len(proj) - 2, ")"))
+        and (proj[-2][0] in ("WORD", "IDENT", "STR", "NUM") or _is_punct(proj, len(proj) - 2, ")"))
     ):
         proj = proj[:-1]
     return _parse_bare_column_ref(proj)
@@ -1177,62 +1269,1046 @@ def _evaluate_site(
     return outer_label, ", ".join(resolved_inner_labels), last_decision
 
 
-def scan_sql_text(
+def _is_source_null_extended(node: _JoinNode, table: str, alias: str | None) -> bool:
+    table_key = table.lower()
+    alias_key = alias.lower() if alias is not None else None
+    return any(_matches_source(ref, table_key, alias_key) for ref in node.null_extended)
+
+
+def _inspect_column_nullability(
     conn: sqlite3.Connection,
-    sql_text: str,
-    *,
-    source: str = "<inline>",
-) -> list[QueryFinding]:
-    """Scan SQL statements for NOT IN (SELECT ...) subqueries using the Rule 1 schema gate."""
-    tables, columns = _load_schema_catalog(conn)
-    findings: list[QueryFinding] = []
-    for stmt_index, (line, stmt_sql) in enumerate(_split_sql_statements(sql_text), start=1):
-        tokens = _tokenize_sql(stmt_sql)
-        if not _has_not_in_tokens(tokens):
+    ref: _ColumnRef,
+    node: _JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+) -> _ColumnNullability:
+    resolved = _resolve_column_ref(ref, node, tables, columns)
+    if isinstance(resolved, str):
+        return _ColumnNullability(
+            label=_format_ref(ref),
+            is_not_null=False,
+            is_null_extended=False,
+            error=resolved,
+            resolved_key=None,
+        )
+    table, col, alias = resolved
+    label = f"{alias or table}.{col}"
+    try:
+        flag = _notnull_flag(conn, table, col)
+    except ValueError as exc:
+        return _ColumnNullability(
+            label=label,
+            is_not_null=False,
+            is_null_extended=False,
+            error=f"Blocked: {exc}",
+            resolved_key=None,
+        )
+    if flag is None:
+        return _ColumnNullability(
+            label=label,
+            is_not_null=False,
+            is_null_extended=False,
+            error=f"Blocked: missing column {table}.{col}.",
+            resolved_key=None,
+        )
+    null_ext = _is_source_null_extended(node, table, alias)
+    return _ColumnNullability(
+        label=label,
+        is_not_null=flag == 1,
+        is_null_extended=null_ext,
+        error=None,
+        resolved_key=(table.lower(), col.lower(), alias.lower() if alias is not None else None),
+    )
+
+
+def _format_tokens(tokens: list[_Token]) -> str:
+    parts: list[str] = []
+    for idx, (kind, val) in enumerate(tokens):
+        if idx == 0:
+            parts.append(val)
             continue
-        try:
-            sites = _collect_not_in_sites(tokens)
-        except ValueError as exc:
+        prev_kind, prev_val = tokens[idx - 1]
+        if (
+            (kind == "PUNCT" and val in (",", ")", ".", ";"))
+            or (prev_kind == "PUNCT" and prev_val in ("(", "."))
+            or (kind == "PUNCT" and val == "(" and prev_kind == "WORD" and prev_val.upper() not in ("IN", "AND", "OR"))
+        ):
+            parts.append(val)
+        else:
+            parts.append(" " + val)
+    return "".join(parts)
+
+
+def _is_null_literal(tokens: list[_Token]) -> bool:
+    unwrapped = _unwrap_parens(tokens)
+    return len(unwrapped) == 1 and unwrapped[0][0] == "WORD" and unwrapped[0][1].upper() == "NULL"
+
+
+def _is_nonnull_literal(tokens: list[_Token]) -> bool:
+    unwrapped = _unwrap_parens(tokens)
+    if len(unwrapped) == 1:
+        kind, val = unwrapped[0]
+        if kind in ("NUM", "STR"):
+            return True
+        if kind == "WORD" and val.upper() in ("TRUE", "FALSE", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP"):
+            return True
+    if len(unwrapped) == 2 and unwrapped[0] in (("OTHER", "+"), ("OTHER", "-")) and unwrapped[1][0] == "NUM":
+        return True
+    return False
+
+
+def _normalize_literal(tokens: list[_Token]) -> str:
+    unwrapped = _unwrap_parens(tokens)
+    if len(unwrapped) == 1 and unwrapped[0][0] == "WORD":
+        return unwrapped[0][1].upper()
+    return _format_tokens(unwrapped)
+
+
+def _split_top_level_commas(tokens: list[_Token]) -> list[list[_Token]]:
+    items: list[list[_Token]] = []
+    start = 0
+    depth = 0
+    for idx, tok in enumerate(tokens):
+        if tok == ("PUNCT", "("):
+            depth += 1
+        elif tok == ("PUNCT", ")"):
+            depth = max(0, depth - 1)
+        elif depth == 0 and tok == ("PUNCT", ","):
+            items.append(tokens[start:idx])
+            start = idx + 1
+    if start <= len(tokens):
+        items.append(tokens[start:])
+    return [item for item in items if item]
+
+
+def _extract_clause_slices(tokens: list[_Token], target_keywords: frozenset[str]) -> list[list[_Token]]:
+    clauses: list[list[_Token]] = []
+    pos = 0
+    end = len(tokens)
+    depth = 0
+    while pos < end:
+        if _is_punct(tokens, pos, "("):
+            depth += 1
+            pos += 1
+            continue
+        if _is_punct(tokens, pos, ")"):
+            depth = max(0, depth - 1)
+            pos += 1
+            continue
+        if depth == 0 and tokens[pos][0] == "WORD" and tokens[pos][1].upper() in target_keywords:
+            clause_start = pos + 1
+            pos = clause_start
+            inner_depth = 0
+            while pos < end:
+                if _is_punct(tokens, pos, "("):
+                    inner_depth += 1
+                elif _is_punct(tokens, pos, ")"):
+                    if inner_depth == 0:
+                        break
+                    inner_depth -= 1
+                elif inner_depth == 0:
+                    if _is_punct(tokens, pos, ";") or _is_word(tokens, pos, *_CLAUSE_STOP_KEYWORDS):
+                        break
+                pos += 1
+            clause_tokens = tokens[clause_start:pos]
+            if clause_tokens:
+                clauses.append(clause_tokens)
+            continue
+        pos += 1
+    return clauses
+
+
+def _split_top_level_bool(tokens: list[_Token], keyword: str) -> list[list[_Token]]:
+    parts: list[list[_Token]] = []
+    start = 0
+    paren_depth = 0
+    case_depth = 0
+    in_between = False
+    for idx in range(len(tokens)):
+        if _is_punct(tokens, idx, "("):
+            paren_depth += 1
+        elif _is_punct(tokens, idx, ")"):
+            paren_depth = max(0, paren_depth - 1)
+        elif paren_depth == 0:
+            if _is_word(tokens, idx, "CASE"):
+                case_depth += 1
+            elif _is_word(tokens, idx, "END"):
+                case_depth = max(0, case_depth - 1)
+            elif case_depth == 0:
+                if _is_word(tokens, idx, "BETWEEN"):
+                    in_between = True
+                elif _is_word(tokens, idx, "AND"):
+                    if in_between:
+                        in_between = False
+                    elif keyword == "AND":
+                        if idx > start:
+                            parts.append(tokens[start:idx])
+                        start = idx + 1
+                elif _is_word(tokens, idx, "OR"):
+                    in_between = False
+                    if keyword == "OR":
+                        if idx > start:
+                            parts.append(tokens[start:idx])
+                        start = idx + 1
+    if start < len(tokens):
+        parts.append(tokens[start:])
+    return parts
+
+
+def _strip_leading_not(tokens: list[_Token]) -> list[_Token]:
+    cur = _unwrap_parens(tokens)
+    while _is_word(cur, 0, "NOT"):
+        cur = _unwrap_parens(cur[1:])
+    return cur
+
+
+def _collect_atomic_predicates(tokens: list[_Token]) -> list[list[_Token]]:
+    unwrapped = _unwrap_parens(tokens)
+    if not unwrapped:
+        return []
+    or_parts = _split_top_level_bool(unwrapped, "OR")
+    if len(or_parts) > 1:
+        atoms: list[list[_Token]] = []
+        for part in or_parts:
+            atoms.extend(_collect_atomic_predicates(part))
+        return atoms
+    and_parts = _split_top_level_bool(unwrapped, "AND")
+    if len(and_parts) > 1:
+        atoms = []
+        for part in and_parts:
+            atoms.extend(_collect_atomic_predicates(part))
+        return atoms
+    stripped = _strip_leading_not(unwrapped)
+    if len(stripped) < len(unwrapped):
+        return _collect_atomic_predicates(stripped)
+    return [unwrapped]
+
+
+def _parse_simple_comparison(tokens: list[_Token]) -> tuple[list[_Token], str, list[_Token]] | None:
+    unwrapped = _unwrap_parens(tokens)
+    if not unwrapped or _is_word(unwrapped, 0, "NOT"):
+        return None
+    paren_depth = 0
+    case_depth = 0
+    op_idx: int | None = None
+    for idx, (kind, val) in enumerate(unwrapped):
+        if kind == "PUNCT" and val == "(":
+            paren_depth += 1
+        elif kind == "PUNCT" and val == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif paren_depth == 0:
+            if kind == "WORD" and val.upper() == "CASE":
+                case_depth += 1
+            elif kind == "WORD" and val.upper() == "END":
+                case_depth = max(0, case_depth - 1)
+            elif case_depth == 0 and kind == "OP" and val in _COMPARISON_OPS:
+                if op_idx is not None:
+                    return None
+                op_idx = idx
+    if op_idx is None or op_idx == 0 or op_idx == len(unwrapped) - 1:
+        return None
+    return unwrapped[:op_idx], unwrapped[op_idx][1], unwrapped[op_idx + 1 :]
+
+
+def _is_is_null_predicate(tokens: list[_Token]) -> bool:
+    paren_depth = 0
+    for idx in range(len(tokens)):
+        if _is_punct(tokens, idx, "("):
+            paren_depth += 1
+        elif _is_punct(tokens, idx, ")"):
+            paren_depth = max(0, paren_depth - 1)
+        elif paren_depth == 0 and _is_word(tokens, idx, "IS"):
+            if _is_word(tokens, idx + 1, "NULL"):
+                return True
+            if _is_word(tokens, idx + 1, "NOT") and _is_word(tokens, idx + 2, "NULL"):
+                return True
+    return False
+
+
+def _find_null_extended_ref(
+    expr_tokens: list[_Token],
+    conn: sqlite3.Connection,
+    node: _JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+) -> str | None:
+    ref = _parse_bare_column_ref(expr_tokens)
+    if ref is None:
+        return None
+    info = _inspect_column_nullability(conn, ref, node, tables, columns)
+    if info.is_null_extended:
+        return info.label
+    qual, col = ref
+    if info.error is not None and qual is not None:
+        qual_key = qual.lower()
+        if any(als == qual_key for _, als in node.null_extended):
+            return f"{qual}.{col}"
+    return None
+
+
+def _check_rule02_count(
+    conn: sqlite3.Connection,
+    branch_tokens: list[_Token],
+    node: _JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+    *,
+    source: str,
+    stmt_index: int,
+    line: int,
+    stmt_sql: str,
+) -> list[QueryFinding]:
+    findings: list[QueryFinding] = []
+    idx = 0
+    end = len(branch_tokens)
+    while idx < end:
+        if _is_punct(branch_tokens, idx, "("):
+            close_idx = _find_matching_paren(branch_tokens, idx)
+            if _is_subquery_tokens(branch_tokens[idx + 1 : close_idx]):
+                idx = close_idx + 1
+                continue
+        if idx + 1 < end and _is_word(branch_tokens, idx, "COUNT") and _is_punct(branch_tokens, idx + 1, "("):
+            close_idx = _find_matching_paren(branch_tokens, idx + 1)
+            arg_tokens = branch_tokens[idx + 2 : close_idx]
+            idx = close_idx + 1
+            if _is_word(arg_tokens, 0, "DISTINCT"):
+                continue
+            if _is_word(arg_tokens, 0, "ALL"):
+                arg_tokens = arg_tokens[1:]
+            if arg_tokens == [("OTHER", "*")]:
+                continue
+            unwrapped_arg = _unwrap_parens(arg_tokens)
+            if _is_nonnull_literal(unwrapped_arg):
+                continue
+            if not unwrapped_arg or _is_null_literal(unwrapped_arg):
+                label = "NULL" if _is_null_literal(unwrapped_arg) else "<empty>"
+                findings.append(
+                    QueryFinding(
+                        source=source,
+                        statement_index=stmt_index,
+                        line=line,
+                        outer_column=label,
+                        inner_column="",
+                        allowed=False,
+                        reason=f"Blocked: COUNT({label}) skips NULL values and is not equivalent to COUNT(*).",
+                        query=stmt_sql,
+                        rule="rule02",
+                        lean_theorem="rule02_unsound_nullable",
+                    )
+                )
+                continue
+            col_ref = _parse_bare_column_ref(unwrapped_arg)
+            if col_ref is None:
+                expr_label = _format_tokens(unwrapped_arg)
+                findings.append(
+                    QueryFinding(
+                        source=source,
+                        statement_index=stmt_index,
+                        line=line,
+                        outer_column=expr_label,
+                        inner_column="",
+                        allowed=False,
+                        reason=(
+                            f"Blocked: COUNT({expr_label}) targets an expression whose non-nullability "
+                            "cannot be verified against the schema; equivalence to COUNT(*) is not guaranteed."
+                        ),
+                        query=stmt_sql,
+                        rule="rule02",
+                        lean_theorem="rule02_unsound_nullable",
+                    )
+                )
+                continue
+            info = _inspect_column_nullability(conn, col_ref, node, tables, columns)
+            if info.error is not None:
+                allowed, theorem, reason = False, "rule02_unsound_nullable", info.error
+            elif not info.is_not_null:
+                allowed = False
+                theorem = "rule02_unsound_nullable"
+                reason = (
+                    f"Blocked: {info.label} is nullable; "
+                    f"COUNT({info.label}) skips NULL rows and is not equivalent to COUNT(*)."
+                )
+            elif info.is_null_extended:
+                allowed = False
+                theorem = "rule02_unsound_nullable"
+                reason = (
+                    f"Blocked: {info.label} can be null-extended by an outer join; "
+                    f"COUNT({info.label}) skips unmatched NULL rows and is not equivalent to COUNT(*)."
+                )
+            else:
+                allowed = True
+                theorem = "rule02_sound_not_null"
+                reason = (
+                    f"Allowed: {info.label} is NOT NULL and not null-extended by an outer join; "
+                    f"COUNT({info.label}) equals COUNT(*)."
+                )
             findings.append(
                 QueryFinding(
                     source=source,
                     statement_index=stmt_index,
                     line=line,
-                    outer_column="<unknown>",
-                    inner_column="<unknown>",
-                    allowed=False,
-                    reason=f"Blocked: could not parse query to verify NOT IN safety ({exc}).",
+                    outer_column=info.label,
+                    inner_column="",
+                    allowed=allowed,
+                    reason=reason,
                     query=stmt_sql,
+                    rule="rule02",
+                    lean_theorem=theorem,
                 )
             )
             continue
-        single_site = len(sites) == 1
-        for site in sites:
-            outer_label, inner_label, decision = _evaluate_site(
-                conn,
-                stmt_sql,
-                site,
-                single_site,
-                tables,
-                columns,
+        idx += 1
+    return findings
+
+
+def _classify_operand(
+    tokens: list[_Token],
+    conn: sqlite3.Connection,
+    node: _JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+) -> tuple[str, str, _ColumnNullability | None]:
+    unwrapped = _unwrap_parens(tokens)
+    if _is_null_literal(unwrapped):
+        return "NULL", "NULL", None
+    if _is_nonnull_literal(unwrapped):
+        return "LIT", _normalize_literal(unwrapped), None
+    ref = _parse_bare_column_ref(unwrapped)
+    if ref is not None:
+        info = _inspect_column_nullability(conn, ref, node, tables, columns)
+        if info.resolved_key is not None:
+            key = f"{info.resolved_key[0]}.{info.resolved_key[1]}.{info.resolved_key[2] or ''}"
+            return "COL", key, info
+        key = f"{(ref[0] or '').lower()}.{ref[1].lower()}"
+        return "UNRESOLVED_COL", key, info
+    return "EXPR", _format_tokens(unwrapped).lower(), None
+
+
+def _check_rule04_expr(
+    conn: sqlite3.Connection,
+    expr_tokens: list[_Token],
+    node: _JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+    *,
+    source: str,
+    stmt_index: int,
+    line: int,
+    stmt_sql: str,
+) -> list[QueryFinding]:
+    unwrapped = _unwrap_parens(expr_tokens)
+    if not unwrapped:
+        return []
+    findings: list[QueryFinding] = []
+    or_parts = _split_top_level_bool(unwrapped, "OR")
+    if len(or_parts) >= 2:
+        parsed_comps: list[tuple[int, list[_Token], str, list[_Token]]] = []
+        for idx, part in enumerate(or_parts):
+            comp = _parse_simple_comparison(part)
+            if comp is not None and comp[1] in ("=", "<>", "!="):
+                parsed_comps.append((idx, comp[0], comp[1], comp[2]))
+        seen_pairs: set[tuple[tuple[str, str], tuple[str, str]]] = set()
+        for i in range(len(parsed_comps)):
+            _, lhs1, op1, rhs1 = parsed_comps[i]
+            k1_a = _classify_operand(lhs1, conn, node, tables, columns)
+            k1_b = _classify_operand(rhs1, conn, node, tables, columns)
+            for j in range(i + 1, len(parsed_comps)):
+                _, lhs2, op2, rhs2 = parsed_comps[j]
+                if not ((op1 == "=" and op2 in ("<>", "!=")) or (op2 == "=" and op1 in ("<>", "!="))):
+                    continue
+                k2_a = _classify_operand(lhs2, conn, node, tables, columns)
+                k2_b = _classify_operand(rhs2, conn, node, tables, columns)
+                pair1 = ((k1_a[0], k1_a[1]), (k1_b[0], k1_b[1]))
+                pair2 = ((k2_a[0], k2_a[1]), (k2_b[0], k2_b[1]))
+                if pair1 != pair2 and pair1 != (pair2[1], pair2[0]):
+                    continue
+                canon_pair = (pair1[0], pair1[1]) if pair1[0] <= pair1[1] else (pair1[1], pair1[0])
+                if canon_pair in seen_pairs:
+                    continue
+                seen_pairs.add(canon_pair)
+                if k1_a[0] == "LIT" and k1_b[0] == "LIT":
+                    continue
+                if k1_a[0] == "LIT" and k1_b[0] != "LIT":
+                    left_toks, left_cls, right_toks, right_cls = rhs1, k1_b, lhs1, k1_a
+                else:
+                    left_toks, left_cls, right_toks, right_cls = lhs1, k1_a, rhs1, k1_b
+                left_label = left_cls[2].label if left_cls[2] is not None else _format_tokens(_unwrap_parens(left_toks))
+                right_label = (
+                    right_cls[2].label if right_cls[2] is not None else _format_tokens(_unwrap_parens(right_toks))
+                )
+                expr_desc = f"{left_label} = {right_label} OR {left_label} <> {right_label}"
+                block_reasons: list[str] = []
+                for cls_kind, _, info in (left_cls, right_cls):
+                    if cls_kind == "LIT":
+                        continue
+                    if cls_kind == "NULL":
+                        block_reasons.append("NULL operand makes the predicate evaluate to UNKNOWN")
+                    elif cls_kind == "EXPR":
+                        block_reasons.append("non-column expression cannot be verified as NOT NULL")
+                    elif info is not None:
+                        if info.error is not None:
+                            block_reasons.append(info.error.removeprefix("Blocked: ").rstrip("."))
+                        elif not info.is_not_null:
+                            block_reasons.append(f"{info.label} is nullable")
+                        elif info.is_null_extended:
+                            block_reasons.append(f"{info.label} can be null-extended by an outer join")
+                if block_reasons:
+                    allowed = False
+                    theorem = "rule04_unsound_nullable"
+                    reason = (
+                        f"Blocked: {'; '.join(block_reasons)}; "
+                        f"{expr_desc} evaluates to UNKNOWN on NULL instead of TRUE."
+                    )
+                else:
+                    allowed = True
+                    theorem = "rule04_sound_not_null"
+                    reason = (
+                        f"Allowed: operands in {expr_desc} are NOT NULL and not null-extended "
+                        "by an outer join; the tautology holds."
+                    )
+                findings.append(
+                    QueryFinding(
+                        source=source,
+                        statement_index=stmt_index,
+                        line=line,
+                        outer_column=left_label,
+                        inner_column=right_label,
+                        allowed=allowed,
+                        reason=reason,
+                        query=stmt_sql,
+                        rule="rule04",
+                        lean_theorem=theorem,
+                    )
+                )
+        for part in or_parts:
+            findings.extend(
+                _check_rule04_expr(
+                    conn,
+                    part,
+                    node,
+                    tables,
+                    columns,
+                    source=source,
+                    stmt_index=stmt_index,
+                    line=line,
+                    stmt_sql=stmt_sql,
+                )
             )
+        return findings
+
+    and_parts = _split_top_level_bool(unwrapped, "AND")
+    if len(and_parts) >= 2:
+        for part in and_parts:
+            findings.extend(
+                _check_rule04_expr(
+                    conn,
+                    part,
+                    node,
+                    tables,
+                    columns,
+                    source=source,
+                    stmt_index=stmt_index,
+                    line=line,
+                    stmt_sql=stmt_sql,
+                )
+            )
+        return findings
+
+    stripped = _strip_leading_not(unwrapped)
+    if len(stripped) < len(unwrapped):
+        return _check_rule04_expr(
+            conn,
+            stripped,
+            node,
+            tables,
+            columns,
+            source=source,
+            stmt_index=stmt_index,
+            line=line,
+            stmt_sql=stmt_sql,
+        )
+    return findings
+
+
+def _check_rule05_where(
+    conn: sqlite3.Connection,
+    where_tokens: list[_Token],
+    node: _JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+    *,
+    source: str,
+    stmt_index: int,
+    line: int,
+    stmt_sql: str,
+) -> list[QueryFinding]:
+    if not node.null_extended:
+        return []
+    findings: list[QueryFinding] = []
+    for atom in _collect_atomic_predicates(where_tokens):
+        if _is_is_null_predicate(atom):
+            continue
+        match_label: str | None = None
+        rhs_desc = ""
+        comp = _parse_simple_comparison(atom)
+        if comp is not None:
+            lhs, op, rhs = comp
+            lhs_label = _find_null_extended_ref(lhs, conn, node, tables, columns)
+            if lhs_label is not None:
+                match_label = lhs_label
+                rhs_desc = f"{op} {_format_tokens(rhs)}"
+            else:
+                rhs_label = _find_null_extended_ref(rhs, conn, node, tables, columns)
+                if rhs_label is not None:
+                    match_label = rhs_label
+                    rhs_desc = f"{_FLIPPED_OPS[op]} {_format_tokens(lhs)}"
+        else:
+            paren_depth = 0
+            for idx in range(len(atom)):
+                if _is_punct(atom, idx, "("):
+                    paren_depth += 1
+                elif _is_punct(atom, idx, ")"):
+                    paren_depth = max(0, paren_depth - 1)
+                elif paren_depth == 0:
+                    if (
+                        _is_word(atom, idx, "IN")
+                        and not _is_word(atom, idx - 1, "NOT")
+                        and _is_punct(atom, idx + 1, "(")
+                    ):
+                        lhs_label = _find_null_extended_ref(atom[:idx], conn, node, tables, columns)
+                        if lhs_label is not None:
+                            match_label = lhs_label
+                            rhs_desc = f"IN {_format_tokens(atom[idx + 1 :])}"
+                        break
+                    if _is_word(atom, idx, "LIKE", "ILIKE", "BETWEEN"):
+                        op_word = atom[idx][1].upper()
+                        op_start = idx - 1 if idx > 0 and _is_word(atom, idx - 1, "NOT") else idx
+                        op_prefix = f"NOT {op_word}" if op_start < idx else op_word
+                        lhs_label = _find_null_extended_ref(atom[:op_start], conn, node, tables, columns)
+                        if lhs_label is not None:
+                            match_label = lhs_label
+                            rhs_desc = f"{op_prefix} {_format_tokens(atom[idx + 1 :])}"
+                        break
+        if match_label is not None:
             findings.append(
                 QueryFinding(
                     source=source,
                     statement_index=stmt_index,
                     line=line,
-                    outer_column=outer_label,
-                    inner_column=inner_label,
-                    allowed=decision.allowed,
-                    reason=decision.reason,
+                    outer_column=match_label,
+                    inner_column=rhs_desc,
+                    allowed=False,
+                    reason=(
+                        f"Blocked: WHERE filters null-producing outer-join column {match_label}; "
+                        "pushing this predicate into ON changes output row counts unless every preserved row matches."
+                    ),
                     query=stmt_sql,
+                    rule="rule05",
+                    lean_theorem="rule05_unsound_outer_join",
                 )
             )
     return findings
 
 
-def scan_sql_path(conn: sqlite3.Connection, sql_path: Path) -> list[QueryFinding]:
+def _check_rule07_not_in_null_list(
+    conn: sqlite3.Connection,
+    branch_tokens: list[_Token],
+    node: _JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+    *,
+    source: str,
+    stmt_index: int,
+    line: int,
+    stmt_sql: str,
+) -> list[QueryFinding]:
+    findings: list[QueryFinding] = []
+    idx = 0
+    end = len(branch_tokens)
+    while idx < end:
+        if (
+            idx + 2 < end
+            and _is_word(branch_tokens, idx, "NOT")
+            and _is_word(branch_tokens, idx + 1, "IN")
+            and _is_punct(branch_tokens, idx + 2, "(")
+        ):
+            close_idx = _find_matching_paren(branch_tokens, idx + 2)
+            inner_tokens = branch_tokens[idx + 3 : close_idx]
+            if not _is_subquery_tokens(inner_tokens):
+                items = _split_top_level_commas(inner_tokens)
+                if any(_is_null_literal(item) for item in items):
+                    lhs_ref = _extract_lhs_column_ref(branch_tokens, idx)
+                    if lhs_ref is not None:
+                        info = _inspect_column_nullability(conn, lhs_ref, node, tables, columns)
+                        lhs_label = info.label
+                    else:
+                        lhs_label = "<expression>"
+                    list_label = "(" + ", ".join(_format_tokens(item) for item in items) + ")"
+                    findings.append(
+                        QueryFinding(
+                            source=source,
+                            statement_index=stmt_index,
+                            line=line,
+                            outer_column=lhs_label,
+                            inner_column=list_label,
+                            allowed=False,
+                            reason=(
+                                f"Blocked: {lhs_label} NOT IN {list_label} contains NULL; "
+                                "under SQL three-valued logic, NOT IN with a NULL element evaluates to "
+                                "UNKNOWN or FALSE and drops every row."
+                            ),
+                            query=stmt_sql,
+                            rule="rule07",
+                            lean_theorem="rule07_not_in_with_null_always_false",
+                        )
+                    )
+            idx = close_idx + 1
+            continue
+        if _is_punct(branch_tokens, idx, "("):
+            close_idx = _find_matching_paren(branch_tokens, idx)
+            if _is_subquery_tokens(branch_tokens[idx + 1 : close_idx]):
+                idx = close_idx + 1
+                continue
+        idx += 1
+    return findings
+
+
+def _check_rule10_self_equality(
+    conn: sqlite3.Connection,
+    clause_tokens: list[_Token],
+    node: _JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+    *,
+    source: str,
+    stmt_index: int,
+    line: int,
+    stmt_sql: str,
+) -> list[QueryFinding]:
+    findings: list[QueryFinding] = []
+    for atom in _collect_atomic_predicates(clause_tokens):
+        comp = _parse_simple_comparison(atom)
+        if comp is None or comp[1] != "=":
+            continue
+        lhs, _, rhs = comp
+        lhs_ref = _parse_bare_column_ref(lhs)
+        rhs_ref = _parse_bare_column_ref(rhs)
+        if lhs_ref is None or rhs_ref is None:
+            continue
+        lhs_info = _inspect_column_nullability(conn, lhs_ref, node, tables, columns)
+        rhs_info = _inspect_column_nullability(conn, rhs_ref, node, tables, columns)
+        if lhs_info.resolved_key is not None and rhs_info.resolved_key is not None:
+            same = lhs_info.resolved_key == rhs_info.resolved_key
+        elif lhs_info.resolved_key is None and rhs_info.resolved_key is None:
+            lhs_raw = (lhs_ref[0].lower() if lhs_ref[0] is not None else None, lhs_ref[1].lower())
+            rhs_raw = (rhs_ref[0].lower() if rhs_ref[0] is not None else None, rhs_ref[1].lower())
+            same = lhs_raw == rhs_raw
+        else:
+            same = False
+        if not same:
+            continue
+        if lhs_info.error is not None:
+            allowed, theorem, reason = False, "rule10_unsound_nullable", lhs_info.error
+        elif not lhs_info.is_not_null:
+            allowed = False
+            theorem = "rule10_unsound_nullable"
+            reason = (
+                f"Blocked: {lhs_info.label} is nullable; "
+                f"{lhs_info.label} = {lhs_info.label} evaluates to UNKNOWN on NULL instead of TRUE."
+            )
+        elif lhs_info.is_null_extended:
+            allowed = False
+            theorem = "rule10_unsound_nullable"
+            reason = (
+                f"Blocked: {lhs_info.label} can be null-extended by an outer join; "
+                f"{lhs_info.label} = {lhs_info.label} evaluates to UNKNOWN on unmatched rows instead of TRUE."
+            )
+        else:
+            allowed = True
+            theorem = "rule10_sound_not_null"
+            reason = (
+                f"Allowed: {lhs_info.label} is NOT NULL and not null-extended by an outer join; "
+                f"{lhs_info.label} = {lhs_info.label} is always TRUE."
+            )
+        findings.append(
+            QueryFinding(
+                source=source,
+                statement_index=stmt_index,
+                line=line,
+                outer_column=lhs_info.label,
+                inner_column=lhs_info.label,
+                allowed=allowed,
+                reason=reason,
+                query=stmt_sql,
+                rule="rule10",
+                lean_theorem=theorem,
+            )
+        )
+    return findings
+
+
+def _scan_block_extra_rules(
+    conn: sqlite3.Connection,
+    tokens: list[_Token],
+    active_rules: frozenset[str],
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+    *,
+    source: str,
+    stmt_index: int,
+    line: int,
+    stmt_sql: str,
+    outer_ctes: dict[str, _JoinNode] | None = None,
+) -> list[QueryFinding]:
+    unwrapped = _unwrap_parens(tokens)
+    ctes, pos, _, cte_bodies = _parse_with_clauses(unwrapped, outer_ctes)
+    findings: list[QueryFinding] = []
+    for body_tokens, body_ctes in cte_bodies:
+        findings.extend(
+            _scan_block_extra_rules(
+                conn,
+                body_tokens,
+                active_rules,
+                tables,
+                columns,
+                source=source,
+                stmt_index=stmt_index,
+                line=line,
+                stmt_sql=stmt_sql,
+                outer_ctes=body_ctes,
+            )
+        )
+
+    for branch in _split_compound_branches(unwrapped[pos:]):
+        branch_unwrapped = _unwrap_parens(branch)
+        if _is_word(branch_unwrapped, 0, "WITH"):
+            findings.extend(
+                _scan_block_extra_rules(
+                    conn,
+                    branch_unwrapped,
+                    active_rules,
+                    tables,
+                    columns,
+                    source=source,
+                    stmt_index=stmt_index,
+                    line=line,
+                    stmt_sql=stmt_sql,
+                    outer_ctes=ctes,
+                )
+            )
+            continue
+        branch_analysis = _analyze_query_tokens(branch_unwrapped, ctes)
+        node = branch_analysis.outer
+        if "rule02" in active_rules:
+            findings.extend(
+                _check_rule02_count(
+                    conn,
+                    branch_unwrapped,
+                    node,
+                    tables,
+                    columns,
+                    source=source,
+                    stmt_index=stmt_index,
+                    line=line,
+                    stmt_sql=stmt_sql,
+                )
+            )
+        if "rule04" in active_rules:
+            for clause in _extract_clause_slices(branch_unwrapped, frozenset({"WHERE", "HAVING"})):
+                findings.extend(
+                    _check_rule04_expr(
+                        conn,
+                        clause,
+                        node,
+                        tables,
+                        columns,
+                        source=source,
+                        stmt_index=stmt_index,
+                        line=line,
+                        stmt_sql=stmt_sql,
+                    )
+                )
+        if "rule05" in active_rules:
+            for clause in _extract_clause_slices(branch_unwrapped, frozenset({"WHERE"})):
+                findings.extend(
+                    _check_rule05_where(
+                        conn,
+                        clause,
+                        node,
+                        tables,
+                        columns,
+                        source=source,
+                        stmt_index=stmt_index,
+                        line=line,
+                        stmt_sql=stmt_sql,
+                    )
+                )
+        if "rule07" in active_rules:
+            findings.extend(
+                _check_rule07_not_in_null_list(
+                    conn,
+                    branch_unwrapped,
+                    node,
+                    tables,
+                    columns,
+                    source=source,
+                    stmt_index=stmt_index,
+                    line=line,
+                    stmt_sql=stmt_sql,
+                )
+            )
+        if "rule10" in active_rules:
+            for clause in _extract_clause_slices(branch_unwrapped, frozenset({"WHERE", "HAVING"})):
+                findings.extend(
+                    _check_rule10_self_equality(
+                        conn,
+                        clause,
+                        node,
+                        tables,
+                        columns,
+                        source=source,
+                        stmt_index=stmt_index,
+                        line=line,
+                        stmt_sql=stmt_sql,
+                    )
+                )
+
+        idx = 0
+        end = len(branch_unwrapped)
+        while idx < end:
+            if _is_punct(branch_unwrapped, idx, "("):
+                close_idx = _find_matching_paren(branch_unwrapped, idx)
+                inner_tokens = branch_unwrapped[idx + 1 : close_idx]
+                if _is_subquery_tokens(inner_tokens):
+                    findings.extend(
+                        _scan_block_extra_rules(
+                            conn,
+                            inner_tokens,
+                            active_rules,
+                            tables,
+                            columns,
+                            source=source,
+                            stmt_index=stmt_index,
+                            line=line,
+                            stmt_sql=stmt_sql,
+                            outer_ctes=ctes,
+                        )
+                    )
+                    idx = close_idx + 1
+                    continue
+            idx += 1
+    return findings
+
+
+def _rule01_theorem(outer_label: str, inner_label: str, decision: GateDecision) -> str:
+    if decision.allowed:
+        return "rule01_sound_not_null"
+    reason = decision.reason
+    if "can be null-extended by an outer join;" in reason:
+        return "rule01_unsound_outer_null"
+    if "is nullable;" in reason and outer_label in reason and inner_label not in reason:
+        return "rule01_unsound_outer_null"
+    return "rule01_unsound_nullable"
+
+
+def scan_sql_text(
+    conn: sqlite3.Connection,
+    sql_text: str,
+    *,
+    source: str = "<inline>",
+    rules: Collection[str] | str | None = None,
+) -> list[QueryFinding]:
+    """Scan SQL statements against enabled Lean 4-verified 3VL equivalence rules."""
+    active_rules = _normalize_rules(rules)
+    extra_rules = active_rules - frozenset({"rule01"})
+    tables, columns = _load_schema_catalog(conn)
+    findings: list[QueryFinding] = []
+    for stmt_index, (line, stmt_sql) in enumerate(_split_sql_statements(sql_text), start=1):
+        tokens = _tokenize_sql(stmt_sql)
+        if "rule01" in active_rules and _has_not_in_tokens(tokens):
+            try:
+                sites = _collect_not_in_sites(tokens)
+            except ValueError as exc:
+                findings.append(
+                    QueryFinding(
+                        source=source,
+                        statement_index=stmt_index,
+                        line=line,
+                        outer_column="<unknown>",
+                        inner_column="<unknown>",
+                        allowed=False,
+                        reason=f"Blocked: could not parse query to verify NOT IN safety ({exc}).",
+                        query=stmt_sql,
+                        rule="rule01",
+                        lean_theorem="rule01_unsound_nullable",
+                    )
+                )
+                continue
+            single_site = len(sites) == 1
+            for site in sites:
+                outer_label, inner_label, decision = _evaluate_site(
+                    conn,
+                    stmt_sql,
+                    site,
+                    single_site,
+                    tables,
+                    columns,
+                )
+                findings.append(
+                    QueryFinding(
+                        source=source,
+                        statement_index=stmt_index,
+                        line=line,
+                        outer_column=outer_label,
+                        inner_column=inner_label,
+                        allowed=decision.allowed,
+                        reason=decision.reason,
+                        query=stmt_sql,
+                        rule="rule01",
+                        lean_theorem=_rule01_theorem(outer_label, inner_label, decision),
+                    )
+                )
+        if extra_rules:
+            try:
+                findings.extend(
+                    _scan_block_extra_rules(
+                        conn,
+                        tokens,
+                        extra_rules,
+                        tables,
+                        columns,
+                        source=source,
+                        stmt_index=stmt_index,
+                        line=line,
+                        stmt_sql=stmt_sql,
+                    )
+                )
+            except ValueError as exc:
+                findings.append(
+                    QueryFinding(
+                        source=source,
+                        statement_index=stmt_index,
+                        line=line,
+                        outer_column="<unknown>",
+                        inner_column="<unknown>",
+                        allowed=False,
+                        reason=f"Blocked: could not parse query for 3VL rule checks ({exc}).",
+                        query=stmt_sql,
+                        rule=sorted(extra_rules)[0],
+                        lean_theorem="",
+                    )
+                )
+    return findings
+
+
+def scan_sql_path(
+    conn: sqlite3.Connection,
+    sql_path: Path,
+    *,
+    rules: Collection[str] | str | None = None,
+) -> list[QueryFinding]:
     """Scan a single .sql file or all .sql files under a directory."""
+    active_rules = _normalize_rules(rules)
     if not sql_path.exists():
         raise ValueError(f"SQL path not found: {sql_path}")
     if sql_path.is_file():
@@ -1245,7 +2321,7 @@ def scan_sql_path(conn: sqlite3.Connection, sql_path: Path) -> list[QueryFinding
     findings: list[QueryFinding] = []
     for file_path in files:
         sql_text = file_path.read_text(encoding="utf-8")
-        findings.extend(scan_sql_text(conn, sql_text, source=file_path.as_posix()))
+        findings.extend(scan_sql_text(conn, sql_text, source=file_path.as_posix(), rules=active_rules))
     return findings
 
 
@@ -1261,14 +2337,18 @@ def _format_step_summary(report: ScanReport) -> str:
         "",
     ]
     if report.findings:
-        lines.append("| Status | Source | Line | Columns | Reason |")
-        lines.append("| :--- | :--- | ---: | :--- | :--- |")
+        lines.append("| Status | Rule | Lean Theorem | Source | Line | Expression | Reason |")
+        lines.append("| :--- | :--- | :--- | :--- | ---: | :--- | :--- |")
         for item in report.findings:
             badge = "Allowed" if item.allowed else "Blocked"
-            cols = _escape_md_cell(f"{item.outer_column} NOT IN {item.inner_column}")
+            rule_cell = _escape_md_cell(item.rule)
+            theorem_cell = _escape_md_cell(item.lean_theorem)
+            expr_cell = _escape_md_cell(item.display_expression())
             src = _escape_md_cell(item.source)
             reason = _escape_md_cell(item.reason)
-            lines.append(f"| {badge} | `{src}` | {item.line} | `{cols}` | {reason} |")
+            lines.append(
+                f"| {badge} | `{rule_cell}` | `{theorem_cell}` | `{src}` | {item.line} | `{expr_cell}` | {reason} |"
+            )
         lines.append("")
     return "\n".join(lines)
 
@@ -1295,17 +2375,17 @@ def _format_text_report(report: ScanReport) -> str:
     lines = [report.summary]
     for item in report.findings:
         tag = "ALLOW" if item.allowed else "BLOCK"
-        lines.append(
-            f"[{tag}] {item.source}:{item.line} ({item.outer_column} NOT IN {item.inner_column}): {item.reason}"
-        )
+        theorem_suffix = f" [{item.lean_theorem}]" if item.lean_theorem else ""
+        expr = item.display_expression()
+        lines.append(f"[{tag}] [{item.rule}] {item.source}:{item.line} ({expr}): {item.reason}{theorem_suffix}")
     return "\n".join(lines)
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Check SQL NOT IN (SELECT ...) subqueries against schema NOT NULL, "
-            "collation, and outer-join nullability rules verified in Lean 4."
+            "Check SQL queries against Lean 4-verified three-valued logic equivalence rules "
+            "for NULL columns, outer joins, COUNT(col), NOT IN, and tautologies."
         )
     )
     parser.add_argument(
@@ -1324,6 +2404,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--sql-file",
         type=Path,
         help="Path to a .sql file or directory of .sql files to scan.",
+    )
+    parser.add_argument(
+        "--rules",
+        type=str,
+        default="all",
+        help=(
+            f"Comma-separated list of rules to run or 'all' (supported: {', '.join(SUPPORTED_RULES)}; default: all)."
+        ),
     )
     parser.add_argument(
         "--json",
@@ -1353,6 +2441,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        active_rules = parse_rules(args.rules)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    try:
         conn = load_schema_connection(args.schema)
     except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -1360,9 +2454,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.query is not None:
-            findings = scan_sql_text(conn, args.query, source="<inline>")
+            findings = scan_sql_text(conn, args.query, source="<inline>", rules=active_rules)
         else:
-            findings = scan_sql_path(conn, args.sql_file)
+            findings = scan_sql_path(conn, args.sql_file, rules=active_rules)
     except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
