@@ -7,7 +7,7 @@ authors:
     given-names: "Zuhal"
     orcid: "https://orcid.org/0009-0008-0228-3282"
     website: "https://zuhalsicimkaradavut.com"
-version: "0.1.1"
+version: "0.1.2"
 date-released: "2026-12-08"
 doi: "10.5281/zenodo.24952532"
 license: "Apache-2.0"

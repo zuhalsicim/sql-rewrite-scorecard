@@ -1,0 +1,72 @@
+name: "SQL 3VL Rewrite Guard"
+author: "Zuhal Karadavut (ZuhalSicim)"
+description: "Check SQL NOT IN subqueries against schema NOT NULL, collation, and outer-join nullability rules verified in Lean 4."
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  schema-file:
+    description: "Path to the SQL DDL schema file declaring tables, columns, and NOT NULL constraints."
+    required: true
+  sql-file:
+    description: "Path to a .sql file or directory of .sql files to check."
+    required: false
+    default: ""
+  query:
+    description: "Inline SQL query string to check instead of a file path."
+    required: false
+    default: ""
+  fail-on-blocked:
+    description: "Exit non-zero when any NOT IN subquery is blocked."
+    required: false
+    default: "true"
+
+outputs:
+  status:
+    description: "Overall gate result: passed or blocked."
+    value: ${{ steps.gate.outputs.status }}
+  passed:
+    description: "Lowercase boolean string: true when zero queries are blocked, else false."
+    value: ${{ steps.gate.outputs.passed }}
+  checked_count:
+    description: "Number of NOT IN (SELECT ...) subqueries checked."
+    value: ${{ steps.gate.outputs.checked_count }}
+  blocked_count:
+    description: "Number of NOT IN (SELECT ...) subqueries blocked."
+    value: ${{ steps.gate.outputs.blocked_count }}
+  summary:
+    description: "Single-line summary of allowed and blocked subquery checks."
+    value: ${{ steps.gate.outputs.summary }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: gate
+      name: Run SQL 3VL Rewrite Guard
+      shell: bash
+      env:
+        SQL_GATE_SCHEMA_FILE: ${{ inputs.schema-file }}
+        SQL_GATE_SQL_FILE: ${{ inputs.sql-file }}
+        SQL_GATE_QUERY: ${{ inputs.query }}
+        SQL_GATE_FAIL_ON_BLOCKED: ${{ inputs.fail-on-blocked }}
+      run: |
+        set -euo pipefail
+        args=(
+          --schema "$SQL_GATE_SCHEMA_FILE"
+          --github-output
+          --github-step-summary
+        )
+        if [[ -n "$SQL_GATE_SQL_FILE" ]]; then
+          args+=(--sql-file "$SQL_GATE_SQL_FILE")
+        fi
+        if [[ -n "$SQL_GATE_QUERY" ]]; then
+          args+=(--query "$SQL_GATE_QUERY")
+        fi
+        if [[ "$SQL_GATE_FAIL_ON_BLOCKED" == "false" ]]; then
+          args+=(--warn-only)
+        elif [[ "$SQL_GATE_FAIL_ON_BLOCKED" != "true" ]]; then
+          echo "Invalid fail-on-blocked value: expected 'true' or 'false'." >&2
+          exit 2
+        fi
+        python3 "$GITHUB_ACTION_PATH/schema_gate.py" "${args[@]}"

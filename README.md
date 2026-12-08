@@ -38,6 +38,40 @@ Full tables and reproducible queries are in [OPTIMIZER_AUDIT.md](OPTIMIZER_AUDIT
 - **`sqlglot 30.38.0` preserves semantics 10/10 on the standalone rules under nullable schemas:** Its passes guard `NOT IN (SELECT ...)`, `LEFT JOIN ... WHERE`, `IN`/`NOT IN` with `NULL`, `COALESCE` arithmetic, and self-equality.
 - **Real outer-join `NOT NULL` bug found in `sqlglot 30.38.0` (8/8 boundary flips in both DuckDB and SQLite3):** When a schema declares base table columns as `NOT NULL` (`nullable=False`), `sqlglot/optimizer/annotate_types.py:555` marks those columns `meta["nonnull"] = True` without clearing that metadata on the `NULL`-producing side of `LEFT`, `RIGHT`, or `FULL OUTER JOIN`s. Downstream `simplify` passes (`remove_complements`, `absorb_and_eliminate`, `_simplify_comparison`, and `propagate_constants`) then drop `WHERE` filters or fold `NULL`-yielding expressions to `FALSE`, silently altering query output on unmatched outer-join rows across `duckdb`, `sqlite`, and `postgres` dialects. Reported upstream in [tobymao/sqlglot#9542](https://github.com/tobymao/sqlglot/issues/9542) with a tested reference fix branch at [zuhalsicim/sqlglot@fix/outer-join-nonnull](https://github.com/zuhalsicim/sqlglot/tree/fix/outer-join-nonnull).
 
+## GitHub Action
+
+You can run the Rule 1 schema gate directly in GitHub Actions to check SQL files or inline queries against a DDL schema before merging. The action uses Python's standard library with no external packages to install.
+
+```yaml
+- name: Check SQL NOT IN subqueries
+  uses: zuhalsicim/sql-rewrite-scorecard@v0
+  with:
+    schema-file: db/schema.sql
+    sql-file: queries/
+    fail-on-blocked: "true"
+```
+
+### Inputs
+
+| Input | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `schema-file` | Yes | | Path to the SQL DDL file defining tables, columns, and `NOT NULL` constraints. |
+| `sql-file` | No | `""` | Path to a `.sql` file or a directory of `.sql` files to scan. |
+| `query` | No | `""` | Inline SQL query string to scan instead of `sql-file`. |
+| `fail-on-blocked` | No | `"true"` | Exit non-zero when any `NOT IN (SELECT ...)` subquery is blocked. Set to `"false"` for warning mode. |
+
+Provide either `sql-file` or `query`.
+
+### Outputs
+
+| Output | Description |
+| :--- | :--- |
+| `status` | `passed` when zero subqueries are blocked, otherwise `blocked`. |
+| `passed` | `"true"` when zero subqueries are blocked, otherwise `"false"`. |
+| `checked_count` | Number of `NOT IN (SELECT ...)` subqueries checked. |
+| `blocked_count` | Number of `NOT IN (SELECT ...)` subqueries blocked. |
+| `summary` | Single-line count of allowed and blocked checks. |
+
 ## Build and Verify
 
 Requires Lean 4.36.0 (`leanprover/lean4:v4.36.0`). Because the Lean project uses only Lean core with no external packages, a full build finishes in a few seconds.

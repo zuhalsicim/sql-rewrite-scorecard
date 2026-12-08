@@ -76,3 +76,91 @@ jobs:
           ruff check .
           vulture
           pylint --disable=all --enable=duplicate-code --fail-on=R0801 --min-similarity-lines=8 optimizer_audit.py schema_gate.py
+
+  action-dogfood:
+    name: Test GitHub Action
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write test schema and SQL fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/sql-gate-dogfood
+          cat <<'EOF' > /tmp/sql-gate-dogfood/schema.sql
+          CREATE TABLE s (id INT NOT NULL);
+          CREATE TABLE m (id INT NOT NULL, x INT NOT NULL);
+          CREATE TABLE r (y INT NOT NULL);
+          EOF
+          cat <<'EOF' > /tmp/sql-gate-dogfood/unsafe.sql
+          SELECT s.id, m.x
+          FROM s
+          LEFT JOIN m ON s.id = m.id
+          WHERE m.x NOT IN (SELECT y FROM r);
+          EOF
+
+      - id: sound
+        name: Allow sound NOT NULL query
+        uses: ./
+        with:
+          schema-file: /tmp/sql-gate-dogfood/schema.sql
+          query: "SELECT s.id FROM s LEFT JOIN m ON s.id = m.id WHERE s.id NOT IN (SELECT y FROM r)"
+
+      - name: Assert sound action outputs
+        shell: bash
+        env:
+          OUT_STATUS: ${{ steps.sound.outputs.status }}
+          OUT_PASSED: ${{ steps.sound.outputs.passed }}
+          OUT_CHECKED: ${{ steps.sound.outputs.checked_count }}
+          OUT_BLOCKED: ${{ steps.sound.outputs.blocked_count }}
+        run: |
+          set -euo pipefail
+          test "$OUT_STATUS" = "passed"
+          test "$OUT_PASSED" = "true"
+          test "$OUT_CHECKED" = "1"
+          test "$OUT_BLOCKED" = "0"
+
+      - id: unsafe_warn
+        name: Detect unsafe LEFT JOIN query with fail-on-blocked false
+        uses: ./
+        with:
+          schema-file: /tmp/sql-gate-dogfood/schema.sql
+          sql-file: /tmp/sql-gate-dogfood/unsafe.sql
+          fail-on-blocked: "false"
+
+      - name: Assert unsafe warn-only outputs
+        shell: bash
+        env:
+          OUT_STATUS: ${{ steps.unsafe_warn.outputs.status }}
+          OUT_PASSED: ${{ steps.unsafe_warn.outputs.passed }}
+          OUT_CHECKED: ${{ steps.unsafe_warn.outputs.checked_count }}
+          OUT_BLOCKED: ${{ steps.unsafe_warn.outputs.blocked_count }}
+        run: |
+          set -euo pipefail
+          test "$OUT_STATUS" = "blocked"
+          test "$OUT_PASSED" = "false"
+          test "$OUT_CHECKED" = "1"
+          test "$OUT_BLOCKED" = "1"
+
+      - id: unsafe_fail
+        name: Verify default fail-on-blocked exits non-zero
+        uses: ./
+        continue-on-error: true
+        with:
+          schema-file: /tmp/sql-gate-dogfood/schema.sql
+          sql-file: /tmp/sql-gate-dogfood/unsafe.sql
+
+      - name: Assert default fail-on-blocked failed
+        shell: bash
+        env:
+          STEP_OUTCOME: ${{ steps.unsafe_fail.outcome }}
+          OUT_PASSED: ${{ steps.unsafe_fail.outputs.passed }}
+          OUT_BLOCKED: ${{ steps.unsafe_fail.outputs.blocked_count }}
+        run: |
+          set -euo pipefail
+          test "$STEP_OUTCOME" = "failure"
+          test "$OUT_PASSED" = "false"
+          test "$OUT_BLOCKED" = "1"
