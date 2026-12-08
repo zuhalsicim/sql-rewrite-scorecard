@@ -1282,6 +1282,30 @@ def _inspect_column_nullability(
     tables: dict[str, str],
     columns: dict[str, dict[str, str]],
 ) -> _ColumnNullability:
+    qual, col = ref
+    has_non_base_source = any(tbl is None or tbl not in tables for tbl, _ in node.sources)
+    if qual is not None:
+        qual_key = qual.lower()
+        direct_base_matches = [
+            (tbl, als) for tbl, als in node.sources if tbl is not None and als == qual_key and tbl in tables
+        ]
+        if not direct_base_matches and has_non_base_source:
+            return _ColumnNullability(
+                label=_format_ref(ref),
+                is_not_null=False,
+                is_null_extended=any(als == qual_key for _, als in node.null_extended),
+                error=f"Blocked: could not verify projection nullability of derived or CTE reference {qual}.{col}.",
+                resolved_key=None,
+            )
+    elif has_non_base_source:
+        return _ColumnNullability(
+            label=_format_ref(ref),
+            is_not_null=False,
+            is_null_extended=bool(node.null_extended),
+            error=f"Blocked: could not verify projection nullability of {col} across derived table or CTE.",
+            resolved_key=None,
+        )
+
     resolved = _resolve_column_ref(ref, node, tables, columns)
     if isinstance(resolved, str):
         return _ColumnNullability(
@@ -1291,10 +1315,10 @@ def _inspect_column_nullability(
             error=resolved,
             resolved_key=None,
         )
-    table, col, alias = resolved
-    label = f"{alias or table}.{col}"
+    table, col_name, alias = resolved
+    label = f"{alias or table}.{col_name}"
     try:
-        flag = _notnull_flag(conn, table, col)
+        flag = _notnull_flag(conn, table, col_name)
     except ValueError as exc:
         return _ColumnNullability(
             label=label,
@@ -1308,7 +1332,7 @@ def _inspect_column_nullability(
             label=label,
             is_not_null=False,
             is_null_extended=False,
-            error=f"Blocked: missing column {table}.{col}.",
+            error=f"Blocked: missing column {table}.{col_name}.",
             resolved_key=None,
         )
     null_ext = _is_source_null_extended(node, table, alias)
@@ -1317,7 +1341,7 @@ def _inspect_column_nullability(
         is_not_null=flag == 1,
         is_null_extended=null_ext,
         error=None,
-        resolved_key=(table.lower(), col.lower(), alias.lower() if alias is not None else None),
+        resolved_key=(table.lower(), col_name.lower(), alias.lower() if alias is not None else None),
     )
 
 
@@ -1344,13 +1368,40 @@ def _is_null_literal(tokens: list[_Token]) -> bool:
     return len(unwrapped) == 1 and unwrapped[0][0] == "WORD" and unwrapped[0][1].upper() == "NULL"
 
 
-def _is_nonnull_literal(tokens: list[_Token]) -> bool:
+def _is_shadowed_bool_column(
+    tokens: list[_Token],
+    node: _JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+) -> _ColumnRef | None:
+    unwrapped = _unwrap_parens(tokens)
+    if len(unwrapped) == 1 and unwrapped[0][0] == "WORD" and unwrapped[0][1].upper() in ("TRUE", "FALSE"):
+        col_key = unwrapped[0][1].lower()
+        if any(tbl is not None and tbl in tables and col_key in columns[tbl] for tbl, _ in node.sources):
+            return None, unwrapped[0][1]
+    return None
+
+
+def _is_nonnull_literal(
+    tokens: list[_Token],
+    node: _JoinNode | None = None,
+    tables: dict[str, str] | None = None,
+    columns: dict[str, dict[str, str]] | None = None,
+) -> bool:
     unwrapped = _unwrap_parens(tokens)
     if len(unwrapped) == 1:
         kind, val = unwrapped[0]
         if kind in ("NUM", "STR"):
             return True
         if kind == "WORD" and val.upper() in ("TRUE", "FALSE", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP"):
+            if (
+                val.upper() in ("TRUE", "FALSE")
+                and node is not None
+                and tables is not None
+                and columns is not None
+                and _is_shadowed_bool_column(unwrapped, node, tables, columns) is not None
+            ):
+                return False
             return True
     if len(unwrapped) == 2 and unwrapped[0] in (("OTHER", "+"), ("OTHER", "-")) and unwrapped[1][0] == "NUM":
         return True
@@ -1512,16 +1563,22 @@ def _parse_simple_comparison(tokens: list[_Token]) -> tuple[list[_Token], str, l
 
 def _is_is_null_predicate(tokens: list[_Token]) -> bool:
     paren_depth = 0
+    case_depth = 0
     for idx in range(len(tokens)):
         if _is_punct(tokens, idx, "("):
             paren_depth += 1
         elif _is_punct(tokens, idx, ")"):
             paren_depth = max(0, paren_depth - 1)
-        elif paren_depth == 0 and _is_word(tokens, idx, "IS"):
-            if _is_word(tokens, idx + 1, "NULL"):
-                return True
-            if _is_word(tokens, idx + 1, "NOT") and _is_word(tokens, idx + 2, "NULL"):
-                return True
+        elif paren_depth == 0:
+            if _is_word(tokens, idx, "CASE"):
+                case_depth += 1
+            elif _is_word(tokens, idx, "END"):
+                case_depth = max(0, case_depth - 1)
+            elif case_depth == 0 and _is_word(tokens, idx, "IS"):
+                if _is_word(tokens, idx + 1, "NULL"):
+                    return True
+                if _is_word(tokens, idx + 1, "NOT") and _is_word(tokens, idx + 2, "NULL"):
+                    return True
     return False
 
 
@@ -1575,29 +1632,32 @@ def _check_rule02_count(
                 continue
             if _is_word(arg_tokens, 0, "ALL"):
                 arg_tokens = arg_tokens[1:]
-            if arg_tokens == [("OTHER", "*")]:
+            if not arg_tokens or arg_tokens == [("OTHER", "*")]:
                 continue
             unwrapped_arg = _unwrap_parens(arg_tokens)
-            if _is_nonnull_literal(unwrapped_arg):
+            if not unwrapped_arg:
                 continue
-            if not unwrapped_arg or _is_null_literal(unwrapped_arg):
-                label = "NULL" if _is_null_literal(unwrapped_arg) else "<empty>"
+            if _is_nonnull_literal(unwrapped_arg, node, tables, columns):
+                continue
+            if _is_null_literal(unwrapped_arg):
                 findings.append(
                     QueryFinding(
                         source=source,
                         statement_index=stmt_index,
                         line=line,
-                        outer_column=label,
+                        outer_column="NULL",
                         inner_column="",
                         allowed=False,
-                        reason=f"Blocked: COUNT({label}) skips NULL values and is not equivalent to COUNT(*).",
+                        reason="Blocked: COUNT(NULL) skips NULL values and is not equivalent to COUNT(*).",
                         query=stmt_sql,
                         rule="rule02",
                         lean_theorem="rule02_unsound_nullable",
                     )
                 )
                 continue
-            col_ref = _parse_bare_column_ref(unwrapped_arg)
+            col_ref = _is_shadowed_bool_column(unwrapped_arg, node, tables, columns) or _parse_bare_column_ref(
+                unwrapped_arg
+            )
             if col_ref is None:
                 expr_label = _format_tokens(unwrapped_arg)
                 findings.append(
@@ -1671,9 +1731,9 @@ def _classify_operand(
     unwrapped = _unwrap_parens(tokens)
     if _is_null_literal(unwrapped):
         return "NULL", "NULL", None
-    if _is_nonnull_literal(unwrapped):
+    if _is_nonnull_literal(unwrapped, node, tables, columns):
         return "LIT", _normalize_literal(unwrapped), None
-    ref = _parse_bare_column_ref(unwrapped)
+    ref = _is_shadowed_bool_column(unwrapped, node, tables, columns) or _parse_bare_column_ref(unwrapped)
     if ref is not None:
         info = _inspect_column_nullability(conn, ref, node, tables, columns)
         if info.resolved_key is not None:
@@ -1682,6 +1742,34 @@ def _classify_operand(
         key = f"{(ref[0] or '').lower()}.{ref[1].lower()}"
         return "UNRESOLVED_COL", key, info
     return "EXPR", _format_tokens(unwrapped).lower(), None
+
+
+def _rule04_swapped_collation_reason(
+    conn: sqlite3.Connection,
+    left_cls: tuple[str, str, _ColumnNullability | None],
+    right_cls: tuple[str, str, _ColumnNullability | None],
+) -> str | None:
+    if left_cls[0] != "COL" or right_cls[0] != "COL":
+        return None
+    left_info = left_cls[2]
+    right_info = right_cls[2]
+    if left_info is None or right_info is None or left_info.resolved_key is None or right_info.resolved_key is None:
+        return "could not verify column collation for swapped comparison operands"
+    left_table, left_col, _ = left_info.resolved_key
+    right_table, right_col, _ = right_info.resolved_key
+    try:
+        left_coll = _column_collation(conn, left_table, left_col)
+        right_coll = _column_collation(conn, right_table, right_col)
+    except (sqlite3.Error, ValueError):
+        return "could not determine column collation for swapped comparison operands"
+    if left_coll is None or right_coll is None:
+        return "could not determine column collation for swapped comparison operands"
+    if left_coll != right_coll:
+        return (
+            f"collation mismatch on swapped operands ({left_info.label} is {left_coll}, "
+            f"{right_info.label} is {right_coll})"
+        )
+    return None
 
 
 def _check_rule04_expr(
@@ -1702,84 +1790,108 @@ def _check_rule04_expr(
     findings: list[QueryFinding] = []
     or_parts = _split_top_level_bool(unwrapped, "OR")
     if len(or_parts) >= 2:
-        parsed_comps: list[tuple[int, list[_Token], str, list[_Token]]] = []
-        for idx, part in enumerate(or_parts):
+        _ClassifiedComp = tuple[
+            list[_Token],
+            str,
+            list[_Token],
+            tuple[str, str, _ColumnNullability | None],
+            tuple[str, str, _ColumnNullability | None],
+        ]
+        _PairKey = tuple[tuple[str, str], tuple[str, str]]
+        eq_by_pair: dict[_PairKey, list[_ClassifiedComp]] = {}
+        neq_by_pair: dict[_PairKey, list[_ClassifiedComp]] = {}
+        pair_order: list[_PairKey] = []
+        for part in or_parts:
             comp = _parse_simple_comparison(part)
-            if comp is not None and comp[1] in ("=", "<>", "!="):
-                parsed_comps.append((idx, comp[0], comp[1], comp[2]))
-        seen_pairs: set[tuple[tuple[str, str], tuple[str, str]]] = set()
-        for i in range(len(parsed_comps)):
-            _, lhs1, op1, rhs1 = parsed_comps[i]
-            k1_a = _classify_operand(lhs1, conn, node, tables, columns)
-            k1_b = _classify_operand(rhs1, conn, node, tables, columns)
-            for j in range(i + 1, len(parsed_comps)):
-                _, lhs2, op2, rhs2 = parsed_comps[j]
-                if not ((op1 == "=" and op2 in ("<>", "!=")) or (op2 == "=" and op1 in ("<>", "!="))):
+            if comp is None or comp[1] not in ("=", "<>", "!="):
+                continue
+            lhs, op, rhs = comp
+            k_a = _classify_operand(lhs, conn, node, tables, columns)
+            k_b = _classify_operand(rhs, conn, node, tables, columns)
+            key_a = (k_a[0], k_a[1])
+            key_b = (k_b[0], k_b[1])
+            canon_pair = (key_a, key_b) if key_a <= key_b else (key_b, key_a)
+            entry: _ClassifiedComp = (lhs, op, rhs, k_a, k_b)
+            if op == "=":
+                if canon_pair not in eq_by_pair:
+                    eq_by_pair[canon_pair] = []
+                    if canon_pair in neq_by_pair:
+                        pair_order.append(canon_pair)
+                eq_by_pair[canon_pair].append(entry)
+            else:
+                if canon_pair not in neq_by_pair:
+                    neq_by_pair[canon_pair] = []
+                    if canon_pair in eq_by_pair:
+                        pair_order.append(canon_pair)
+                neq_by_pair[canon_pair].append(entry)
+
+        for canon_pair in pair_order:
+            eq_entries = eq_by_pair[canon_pair]
+            neq_entries = neq_by_pair[canon_pair]
+            lhs1, _, rhs1, k1_a, k1_b = eq_entries[0]
+            if k1_a[0] == "LIT" and k1_b[0] == "LIT":
+                continue
+            has_same_order = any(
+                (e_a[0], e_a[1]) == (n_a[0], n_a[1]) and (e_b[0], e_b[1]) == (n_b[0], n_b[1])
+                for _, _, _, e_a, e_b in eq_entries
+                for _, _, _, n_a, n_b in neq_entries
+            )
+            if k1_a[0] == "LIT" and k1_b[0] != "LIT":
+                left_toks, left_cls, right_toks, right_cls = rhs1, k1_b, lhs1, k1_a
+            else:
+                left_toks, left_cls, right_toks, right_cls = lhs1, k1_a, rhs1, k1_b
+            left_label = left_cls[2].label if left_cls[2] is not None else _format_tokens(_unwrap_parens(left_toks))
+            right_label = right_cls[2].label if right_cls[2] is not None else _format_tokens(_unwrap_parens(right_toks))
+            expr_desc = f"{left_label} = {right_label} OR {left_label} <> {right_label}"
+            block_reasons: list[str] = []
+            for cls_kind, _, info in (left_cls, right_cls):
+                if cls_kind == "LIT":
                     continue
-                k2_a = _classify_operand(lhs2, conn, node, tables, columns)
-                k2_b = _classify_operand(rhs2, conn, node, tables, columns)
-                pair1 = ((k1_a[0], k1_a[1]), (k1_b[0], k1_b[1]))
-                pair2 = ((k2_a[0], k2_a[1]), (k2_b[0], k2_b[1]))
-                if pair1 != pair2 and pair1 != (pair2[1], pair2[0]):
-                    continue
-                canon_pair = (pair1[0], pair1[1]) if pair1[0] <= pair1[1] else (pair1[1], pair1[0])
-                if canon_pair in seen_pairs:
-                    continue
-                seen_pairs.add(canon_pair)
-                if k1_a[0] == "LIT" and k1_b[0] == "LIT":
-                    continue
-                if k1_a[0] == "LIT" and k1_b[0] != "LIT":
-                    left_toks, left_cls, right_toks, right_cls = rhs1, k1_b, lhs1, k1_a
-                else:
-                    left_toks, left_cls, right_toks, right_cls = lhs1, k1_a, rhs1, k1_b
-                left_label = left_cls[2].label if left_cls[2] is not None else _format_tokens(_unwrap_parens(left_toks))
-                right_label = (
-                    right_cls[2].label if right_cls[2] is not None else _format_tokens(_unwrap_parens(right_toks))
+                if cls_kind == "NULL":
+                    block_reasons.append("NULL operand makes the predicate evaluate to UNKNOWN")
+                elif cls_kind == "EXPR":
+                    block_reasons.append("non-column expression cannot be verified as NOT NULL")
+                elif info is not None:
+                    if info.error is not None:
+                        block_reasons.append(info.error.removeprefix("Blocked: ").rstrip("."))
+                    elif not info.is_not_null:
+                        block_reasons.append(f"{info.label} is nullable")
+                    elif info.is_null_extended:
+                        block_reasons.append(f"{info.label} can be null-extended by an outer join")
+            collation_issue: str | None = None
+            if not block_reasons and not has_same_order:
+                collation_issue = _rule04_swapped_collation_reason(conn, left_cls, right_cls)
+            if block_reasons:
+                allowed = False
+                theorem = "rule04_unsound_nullable"
+                reason = (
+                    f"Blocked: {'; '.join(block_reasons)}; {expr_desc} evaluates to UNKNOWN on NULL instead of TRUE."
                 )
-                expr_desc = f"{left_label} = {right_label} OR {left_label} <> {right_label}"
-                block_reasons: list[str] = []
-                for cls_kind, _, info in (left_cls, right_cls):
-                    if cls_kind == "LIT":
-                        continue
-                    if cls_kind == "NULL":
-                        block_reasons.append("NULL operand makes the predicate evaluate to UNKNOWN")
-                    elif cls_kind == "EXPR":
-                        block_reasons.append("non-column expression cannot be verified as NOT NULL")
-                    elif info is not None:
-                        if info.error is not None:
-                            block_reasons.append(info.error.removeprefix("Blocked: ").rstrip("."))
-                        elif not info.is_not_null:
-                            block_reasons.append(f"{info.label} is nullable")
-                        elif info.is_null_extended:
-                            block_reasons.append(f"{info.label} can be null-extended by an outer join")
-                if block_reasons:
-                    allowed = False
-                    theorem = "rule04_unsound_nullable"
-                    reason = (
-                        f"Blocked: {'; '.join(block_reasons)}; "
-                        f"{expr_desc} evaluates to UNKNOWN on NULL instead of TRUE."
-                    )
-                else:
-                    allowed = True
-                    theorem = "rule04_sound_not_null"
-                    reason = (
-                        f"Allowed: operands in {expr_desc} are NOT NULL and not null-extended "
-                        "by an outer join; the tautology holds."
-                    )
-                findings.append(
-                    QueryFinding(
-                        source=source,
-                        statement_index=stmt_index,
-                        line=line,
-                        outer_column=left_label,
-                        inner_column=right_label,
-                        allowed=allowed,
-                        reason=reason,
-                        query=stmt_sql,
-                        rule="rule04",
-                        lean_theorem=theorem,
-                    )
+            elif collation_issue is not None:
+                allowed = False
+                theorem = ""
+                reason = f"Blocked: {collation_issue}; swapped comparisons may use different collation precedence."
+            else:
+                allowed = True
+                theorem = "rule04_sound_not_null"
+                reason = (
+                    f"Allowed: operands in {expr_desc} are NOT NULL and not null-extended "
+                    "by an outer join; the tautology holds."
                 )
+            findings.append(
+                QueryFinding(
+                    source=source,
+                    statement_index=stmt_index,
+                    line=line,
+                    outer_column=left_label,
+                    inner_column=right_label,
+                    allowed=allowed,
+                    reason=reason,
+                    query=stmt_sql,
+                    rule="rule04",
+                    lean_theorem=theorem,
+                )
+            )
         for part in or_parts:
             findings.extend(
                 _check_rule04_expr(
@@ -1962,6 +2074,19 @@ def _check_rule07_not_in_null_list(
                             lean_theorem="rule07_not_in_with_null_always_false",
                         )
                     )
+                findings.extend(
+                    _check_rule07_not_in_null_list(
+                        conn,
+                        inner_tokens,
+                        node,
+                        tables,
+                        columns,
+                        source=source,
+                        stmt_index=stmt_index,
+                        line=line,
+                        stmt_sql=stmt_sql,
+                    )
+                )
             idx = close_idx + 1
             continue
         if _is_punct(branch_tokens, idx, "("):
@@ -1991,8 +2116,8 @@ def _check_rule10_self_equality(
         if comp is None or comp[1] != "=":
             continue
         lhs, _, rhs = comp
-        lhs_ref = _parse_bare_column_ref(lhs)
-        rhs_ref = _parse_bare_column_ref(rhs)
+        lhs_ref = _is_shadowed_bool_column(lhs, node, tables, columns) or _parse_bare_column_ref(lhs)
+        rhs_ref = _is_shadowed_bool_column(rhs, node, tables, columns) or _parse_bare_column_ref(rhs)
         if lhs_ref is None or rhs_ref is None:
             continue
         lhs_info = _inspect_column_nullability(conn, lhs_ref, node, tables, columns)
@@ -2114,7 +2239,7 @@ def _scan_block_extra_rules(
                 )
             )
         if "rule04" in active_rules:
-            for clause in _extract_clause_slices(branch_unwrapped, frozenset({"WHERE", "HAVING"})):
+            for clause in _extract_clause_slices(branch_unwrapped, frozenset({"WHERE"})):
                 findings.extend(
                     _check_rule04_expr(
                         conn,
@@ -2158,7 +2283,7 @@ def _scan_block_extra_rules(
                 )
             )
         if "rule10" in active_rules:
-            for clause in _extract_clause_slices(branch_unwrapped, frozenset({"WHERE", "HAVING"})):
+            for clause in _extract_clause_slices(branch_unwrapped, frozenset({"WHERE"})):
                 findings.extend(
                     _check_rule10_self_equality(
                         conn,
@@ -2204,11 +2329,17 @@ def _rule01_theorem(outer_label: str, inner_label: str, decision: GateDecision) 
     if decision.allowed:
         return "rule01_sound_not_null"
     reason = decision.reason
+    if "collation" in reason.lower():
+        return ""
     if "can be null-extended by an outer join;" in reason:
         return "rule01_unsound_outer_null"
-    if "is nullable;" in reason and outer_label in reason and inner_label not in reason:
-        return "rule01_unsound_outer_null"
-    return "rule01_unsound_nullable"
+    if "can be null-extended by an outer join in the NOT IN subquery;" in reason:
+        return "rule01_unsound_nullable"
+    if "is nullable;" in reason:
+        if outer_label in reason and inner_label not in reason:
+            return "rule01_unsound_outer_null"
+        return "rule01_unsound_nullable"
+    return ""
 
 
 def scan_sql_text(
@@ -2240,7 +2371,7 @@ def scan_sql_text(
                         reason=f"Blocked: could not parse query to verify NOT IN safety ({exc}).",
                         query=stmt_sql,
                         rule="rule01",
-                        lean_theorem="rule01_unsound_nullable",
+                        lean_theorem="",
                     )
                 )
                 continue
@@ -2342,12 +2473,12 @@ def _format_step_summary(report: ScanReport) -> str:
         for item in report.findings:
             badge = "Allowed" if item.allowed else "Blocked"
             rule_cell = _escape_md_cell(item.rule)
-            theorem_cell = _escape_md_cell(item.lean_theorem)
+            theorem_cell = f"`{_escape_md_cell(item.lean_theorem)}`" if item.lean_theorem else "-"
             expr_cell = _escape_md_cell(item.display_expression())
             src = _escape_md_cell(item.source)
             reason = _escape_md_cell(item.reason)
             lines.append(
-                f"| {badge} | `{rule_cell}` | `{theorem_cell}` | `{src}` | {item.line} | `{expr_cell}` | {reason} |"
+                f"| {badge} | `{rule_cell}` | {theorem_cell} | `{src}` | {item.line} | `{expr_cell}` | {reason} |"
             )
         lines.append("")
     return "\n".join(lines)

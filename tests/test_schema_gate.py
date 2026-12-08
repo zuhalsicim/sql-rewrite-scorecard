@@ -1138,6 +1138,91 @@ class TestMultiRuleEquivalenceGuard(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_derived_projections_shadowed_bools_case_is_null_collation_and_having_edge_cases(
+        self,
+    ) -> None:
+        conn = _load(
+            [
+                "CREATE TABLE s (id INT NOT NULL);",
+                "CREATE TABLE m (id INT NOT NULL, x INT NOT NULL);",
+                "CREATE TABLE flags (true INT);",
+                "CREATE TABLE t_bin (a TEXT COLLATE BINARY NOT NULL);",
+                "CREATE TABLE t_nc (b TEXT COLLATE NOCASE NOT NULL);",
+            ]
+        )
+        try:
+            # Derived table and CTE projections must fail closed instead of borrowing base NOT NULL
+            derived_count = scan_sql_text(conn, "SELECT COUNT(d.x) FROM (SELECT NULL AS x FROM m) d")
+            self.assertEqual(len(derived_count), 1)
+            self.assertFalse(derived_count[0].allowed)
+            self.assertEqual(derived_count[0].rule, "rule02")
+
+            cte_self_eq = scan_sql_text(conn, "WITH c AS (SELECT NULL AS x FROM m) SELECT c.x FROM c WHERE c.x = c.x")
+            self.assertEqual(len(cte_self_eq), 1)
+            self.assertFalse(cte_self_eq[0].allowed)
+            self.assertEqual(cte_self_eq[0].rule, "rule10")
+
+            # Shadowed column named `true` is checked; unshadowed TRUE literal and COUNT() are skipped
+            shadowed = scan_sql_text(conn, "SELECT COUNT(true) FROM flags")
+            self.assertEqual(len(shadowed), 1)
+            self.assertFalse(shadowed[0].allowed)
+            self.assertEqual(shadowed[0].lean_theorem, "rule02_unsound_nullable")
+
+            self.assertEqual(scan_sql_text(conn, "SELECT COUNT(), COUNT(TRUE), COUNT(FALSE) FROM m"), [])
+
+            # IS NULL inside CASE must not disable outer Rule 05 comparison check
+            case_r5 = scan_sql_text(
+                conn,
+                "SELECT s.id FROM s LEFT JOIN m ON s.id = m.id WHERE m.x = CASE WHEN s.id IS NULL THEN 2 ELSE 1 END",
+                rules="rule05",
+            )
+            self.assertEqual(len(case_r5), 1)
+            self.assertFalse(case_r5[0].allowed)
+            self.assertEqual(case_r5[0].lean_theorem, "rule05_unsound_outer_join")
+
+            # Swapped Rule 04 operands with mismatched collations must be blocked; same-order allowed
+            swapped_coll = scan_sql_text(
+                conn,
+                "SELECT t_bin.a FROM t_bin INNER JOIN t_nc ON 1 = 1 WHERE t_bin.a = t_nc.b OR t_nc.b <> t_bin.a",
+                rules="rule04",
+            )
+            self.assertEqual(len(swapped_coll), 1)
+            self.assertFalse(swapped_coll[0].allowed)
+            self.assertEqual(swapped_coll[0].lean_theorem, "")
+            self.assertIn("collation", swapped_coll[0].reason.lower())
+
+            same_order_coll = scan_sql_text(
+                conn,
+                "SELECT t_bin.a FROM t_bin INNER JOIN t_nc ON 1 = 1 WHERE t_bin.a = t_nc.b OR t_bin.a <> t_nc.b",
+                rules="rule04",
+            )
+            self.assertEqual(len(same_order_coll), 1)
+            self.assertTrue(same_order_coll[0].allowed)
+            self.assertEqual(same_order_coll[0].lean_theorem, "rule04_sound_not_null")
+
+            # Nested NOT IN (..., NULL) inside an outer NOT IN value list expression
+            nested_r7 = scan_sql_text(
+                conn,
+                "SELECT s.id FROM s WHERE s.id NOT IN (CASE WHEN s.id NOT IN (2, NULL) THEN 3 ELSE 1 END)",
+                rules="rule07",
+            )
+            self.assertEqual(len(nested_r7), 1)
+            self.assertFalse(nested_r7[0].allowed)
+            self.assertEqual(nested_r7[0].lean_theorem, "rule07_not_in_with_null_always_false")
+
+            # HAVING is not approved from base-table NOT NULL alone
+            self.assertEqual(scan_sql_text(conn, "SELECT COUNT(*) FROM m HAVING x = x"), [])
+            self.assertEqual(scan_sql_text(conn, "SELECT COUNT(*) FROM m HAVING x = 1 OR x <> 1"), [])
+
+            # Rule 01 collation block leaves lean_theorem empty
+            r1_coll = scan_sql_text(conn, "SELECT a FROM t_bin WHERE a NOT IN (SELECT b FROM t_nc)", rules="rule01")
+            self.assertEqual(len(r1_coll), 1)
+            self.assertFalse(r1_coll[0].allowed)
+            self.assertEqual(r1_coll[0].lean_theorem, "")
+            self.assertIn("collation", r1_coll[0].reason.lower())
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
