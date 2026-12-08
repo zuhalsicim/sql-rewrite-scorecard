@@ -328,6 +328,285 @@ class TestRule1SchemaGate(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_inner_left_join_null_extended_not_null_column_is_rejected_and_diverges(
+        self,
+    ) -> None:
+        conn = _load(
+            [
+                "CREATE TABLE l (x INT NOT NULL);",
+                "CREATE TABLE r (id INT NOT NULL, y INT NOT NULL);",
+                "CREATE TABLE s (id INT NOT NULL, y INT NOT NULL);",
+                "INSERT INTO l VALUES (1), (2);",
+                "INSERT INTO r VALUES (1, 10), (2, 20);",
+                "INSERT INTO s VALUES (1, 1);",
+            ]
+        )
+        inner_left_join_not_in = (
+            "SELECT l.x "
+            "FROM l "
+            "WHERE l.x NOT IN (SELECT s.y FROM r LEFT JOIN s ON r.id = s.id) "
+            "ORDER BY l.x"
+        )
+        inner_left_join_not_exists = (
+            "SELECT l.x "
+            "FROM l "
+            "WHERE NOT EXISTS ("
+            "SELECT 1 FROM r LEFT JOIN s ON r.id = s.id WHERE s.y = l.x"
+            ") "
+            "ORDER BY l.x"
+        )
+        try:
+            by_query = allow_not_in_to_not_exists(
+                conn, "l", "x", "s", "y", query=inner_left_join_not_in
+            )
+            self.assertFalse(by_query.allowed)
+            self.assertIn("s.y", by_query.reason)
+            self.assertIn("outer join", by_query.reason.lower())
+            self.assertIn("subquery", by_query.reason.lower())
+
+            by_flag = allow_not_in_to_not_exists(
+                conn, "l", "x", "s", "y", inner_null_extended=True
+            )
+            self.assertFalse(by_flag.allowed)
+            self.assertIn("s.y", by_flag.reason)
+
+            self.assertEqual(_rows(conn, inner_left_join_not_in), [])
+            self.assertEqual(_rows(conn, inner_left_join_not_exists), [(2,)])
+        finally:
+            conn.close()
+
+    def test_inner_left_join_preserved_side_is_allowed_and_matches(self) -> None:
+        conn = _load(
+            [
+                "CREATE TABLE l (x INT NOT NULL);",
+                "CREATE TABLE r (id INT NOT NULL, y INT NOT NULL);",
+                "CREATE TABLE s (id INT NOT NULL, y INT NOT NULL);",
+                "INSERT INTO l VALUES (1), (10), (30);",
+                "INSERT INTO r VALUES (1, 10), (2, 20);",
+                "INSERT INTO s VALUES (1, 1);",
+            ]
+        )
+        inner_preserved_not_in = (
+            "SELECT l.x "
+            "FROM l "
+            "WHERE l.x NOT IN (SELECT r.y FROM r LEFT JOIN s ON r.id = s.id) "
+            "ORDER BY l.x"
+        )
+        inner_preserved_not_exists = (
+            "SELECT l.x "
+            "FROM l "
+            "WHERE NOT EXISTS ("
+            "SELECT 1 FROM r LEFT JOIN s ON r.id = s.id WHERE r.y = l.x"
+            ") "
+            "ORDER BY l.x"
+        )
+        try:
+            decision = allow_not_in_to_not_exists(
+                conn, "l", "x", "r", "y", query=inner_preserved_not_in
+            )
+            self.assertTrue(decision.allowed)
+            self.assertIn("neither column is null-extended", decision.reason.lower())
+            self.assertEqual(_rows(conn, inner_preserved_not_in), [(1,), (30,)])
+            self.assertEqual(
+                _rows(conn, inner_preserved_not_in),
+                _rows(conn, inner_preserved_not_exists),
+            )
+        finally:
+            conn.close()
+
+    def test_inner_outer_join_variants_aliases_nested_cte_and_scope_separation(
+        self,
+    ) -> None:
+        conn = _load(
+            [
+                "CREATE TABLE a (id INT NOT NULL);",
+                "CREATE TABLE l (x INT NOT NULL);",
+                "CREATE TABLE r (id INT NOT NULL, y INT NOT NULL);",
+                "CREATE TABLE s (id INT NOT NULL, y INT NOT NULL);",
+            ]
+        )
+        try:
+            inner_right_join = (
+                "SELECT l.x FROM l "
+                "WHERE l.x NOT IN (SELECT s.y FROM s RIGHT JOIN r ON r.id = s.id)"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_right_join
+                ).allowed
+            )
+            self.assertTrue(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "r", "y", query=inner_right_join
+                ).allowed
+            )
+
+            inner_full_join = (
+                "SELECT l.x FROM l "
+                "WHERE l.x NOT IN (SELECT s.y FROM r FULL OUTER JOIN s ON r.id = s.id)"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "r", "y", query=inner_full_join
+                ).allowed
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_full_join
+                ).allowed
+            )
+
+            inner_natural_left = (
+                "SELECT l.x FROM l "
+                "WHERE l.x NOT IN (SELECT s.y FROM r NATURAL LEFT JOIN s)"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_natural_left
+                ).allowed
+            )
+
+            inner_nested_join = (
+                "SELECT l.x FROM l WHERE l.x NOT IN ("
+                "SELECT s.y FROM a "
+                "LEFT JOIN (r INNER JOIN s ON r.id = s.id) ON a.id = r.id"
+                ")"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_nested_join
+                ).allowed
+            )
+
+            inner_inner_join = (
+                "SELECT l.x FROM l "
+                "WHERE l.x NOT IN (SELECT s.y FROM r INNER JOIN s ON r.id = s.id)"
+            )
+            self.assertTrue(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_inner_join
+                ).allowed
+            )
+
+            inner_self_join = (
+                "SELECT l.x FROM l WHERE l.x NOT IN ("
+                "SELECT s2.y FROM s AS s1 LEFT JOIN s AS s2 ON s1.id = s2.id"
+                ")"
+            )
+            self.assertTrue(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_self_join, inner_alias="s1"
+                ).allowed
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_self_join, inner_alias="s2"
+                ).allowed
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_self_join
+                ).allowed
+            )
+
+            outer_cte_for_inner = (
+                "WITH j AS (SELECT r.id, s.y FROM r LEFT JOIN s ON r.id = s.id) "
+                "SELECT l.x FROM l WHERE l.x NOT IN (SELECT y FROM j)"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=outer_cte_for_inner
+                ).allowed
+            )
+            self.assertTrue(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "r", "y", query=outer_cte_for_inner
+                ).allowed
+            )
+
+            inner_cte = (
+                "SELECT l.x FROM l WHERE l.x NOT IN ("
+                "WITH j AS (SELECT r.id, s.y FROM r LEFT JOIN s ON r.id = s.id) "
+                "SELECT y FROM j"
+                ")"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_cte
+                ).allowed
+            )
+
+            inner_derived = (
+                "SELECT l.x FROM l WHERE l.x NOT IN ("
+                "SELECT sub.y FROM (SELECT r.id, s.y FROM r LEFT JOIN s ON r.id = s.id) AS sub"
+                ")"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_derived
+                ).allowed
+            )
+
+            paren_and_list_not_in = (
+                "SELECT l.x FROM l "
+                "WHERE l.x NOT IN (1, 2) "
+                "AND (l.x NOT IN (SELECT s.y FROM r LEFT JOIN s ON r.id = s.id))"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=paren_and_list_not_in
+                ).allowed
+            )
+
+            inner_union = (
+                "SELECT l.x FROM l WHERE l.x NOT IN ("
+                "SELECT y FROM r UNION SELECT s.y FROM r LEFT JOIN s ON r.id = s.id"
+                ")"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=inner_union
+                ).allowed
+            )
+
+            outer_null_ext_inner_clean = (
+                "SELECT r.id FROM r LEFT JOIN s ON r.id = s.id "
+                "WHERE r.id NOT IN (SELECT s.y FROM s)"
+            )
+            self.assertTrue(
+                allow_not_in_to_not_exists(
+                    conn, "r", "id", "s", "y", query=outer_null_ext_inner_clean
+                ).allowed
+            )
+
+            outer_clean_inner_null_ext = (
+                "SELECT s.y FROM s "
+                "WHERE s.y NOT IN (SELECT s.y FROM r LEFT JOIN s ON r.id = s.id)"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "s", "y", "s", "y", query=outer_clean_inner_null_ext
+                ).allowed
+            )
+
+            missing_subquery = "SELECT l.x FROM l"
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=missing_subquery
+                ).allowed
+            )
+
+            missing_inner_source = (
+                "SELECT l.x FROM l WHERE l.x NOT IN (SELECT id FROM a)"
+            )
+            self.assertFalse(
+                allow_not_in_to_not_exists(
+                    conn, "l", "x", "s", "y", query=missing_inner_source
+                ).allowed
+            )
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
