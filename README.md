@@ -23,7 +23,7 @@ Every soundness proof and counterexample in this repository is checked construct
 - [SCORECARD.md](SCORECARD.md): Full 10-rule summary table with verdicts, concrete counterexamples, required schema gates, and Lean theorem names.
 - [OPTIMIZER_AUDIT.md](OPTIMIZER_AUDIT.md): Empirical execution audit against real SQLite3 3.54.1, DuckDB 2.0.1, and `sqlglot 30.38.0` (`sqlglot.optimizer.optimize`), backed by [optimizer_audit.py](optimizer_audit.py) and [results/optimizer_audit.json](results/optimizer_audit.json).
 - [tests/test_sqlite_oracle.py](tests/test_sqlite_oracle.py): Zero-dependency Python `sqlite3` oracle test suite verifying all 10 Lean 4 counterexamples and soundness theorems in CI.
-- [schema_gate.py](schema_gate.py): Rejects Rule 1 (`NOT IN` to `NOT EXISTS`) unless `PRAGMA table_info` reports `NOT NULL` on both the outer column and the subquery column, both columns share the same SQLite collation, and neither column is null-extended by a `LEFT`, `RIGHT`, or `FULL OUTER JOIN` (via `query` analysis or `outer_null_extended=True` / `inner_null_extended=True`). [tests/test_schema_gate.py](tests/test_schema_gate.py) checks the base-table NULL counterexamples in [SCORECARD.md](SCORECARD.md), outer-join null-extended `NOT NULL` columns on both the outer query and the `NOT IN` subquery, SQL keyword and case-insensitive identifiers, and `BINARY` vs `NOCASE` collation divergence.
+- [schema_gate.py](schema_gate.py): Multi-rule SQL three-valued logic schema gate backed by the Lean 4 theorems in [SqlScorecard/Rules.lean](SqlScorecard/Rules.lean). Checks `rule01` (`NOT IN` subquery nullability, collation, and outer-join null extension), `rule02` (`COUNT(col)` equivalence to `COUNT(*)`), `rule04` (`WHERE x = c OR x <> c` tautology elimination), `rule05` (outer-join `WHERE` filters on the null-producing side), `rule07` (`NOT IN` lists containing `NULL`), and `rule10` (`WHERE x = x` self-equality). [tests/test_schema_gate.py](tests/test_schema_gate.py) tests every rule across sound `NOT NULL` schemas, nullable columns, outer-join null extension, `--rules` filtering, JSON output, and GitHub step summaries.
 
 ## Scorecard Summary
 
@@ -41,16 +41,28 @@ Full tables and reproducible queries are in [OPTIMIZER_AUDIT.md](OPTIMIZER_AUDIT
 
 ## GitHub Action
 
-You can run the Rule 1 schema gate directly in GitHub Actions to check SQL files or inline queries against a DDL schema before merging. The action uses Python's standard library with no external packages to install.
+You can run the Lean 4-verified SQL rewrite guard directly in GitHub Actions to check SQL files or inline queries against a DDL schema before merging. The action uses Python's standard library with no external packages to install.
 
 ```yaml
-- name: Check SQL NOT IN subqueries
+- name: Check SQL queries under three-valued logic
   uses: zuhalsicim/sql-rewrite-scorecard@v0
   with:
     schema-file: db/schema.sql
     sql-file: queries/
+    rules: "all"
     fail-on-blocked: "true"
 ```
+
+### Supported Rules
+
+| Rule ID | SQL Pattern Checked | Blocked Condition | Lean Theorems |
+| :--- | :--- | :--- | :--- |
+| `rule01` | `x NOT IN (SELECT y FROM R)` | Either column is nullable, null-extended by an outer join, or has a mismatched collation. | `rule01_unsound_nullable`, `rule01_unsound_outer_null`, `rule01_sound_not_null` |
+| `rule02` | `COUNT(col)` vs `COUNT(*)` | Column is nullable, null-extended by an outer join, `NULL`, or an unverified expression. | `rule02_unsound_nullable`, `rule02_sound_not_null` |
+| `rule04` | `WHERE x = c OR x <> c` (or `!=`) | Either operand is nullable, null-extended by an outer join, or `NULL`. | `rule04_unsound_nullable`, `rule04_sound_not_null` |
+| `rule05` | `OUTER JOIN ... WHERE r.col <op> ...` | `WHERE` filters a null-producing outer-join column with `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `LIKE`, or `BETWEEN` (excluding `IS NULL` and `IS NOT NULL`). | `rule05_unsound_outer_join` |
+| `rule07` | `x NOT IN (..., NULL, ...)` | Always blocked because a `NULL` in a `NOT IN` list drops every row. | `rule07_not_in_with_null_always_false`, `rule07_unsound_nullable` |
+| `rule10` | `WHERE x = x` | Column `x` is nullable or null-extended by an outer join. | `rule10_unsound_nullable`, `rule10_sound_not_null` |
 
 ### Inputs
 
@@ -59,7 +71,8 @@ You can run the Rule 1 schema gate directly in GitHub Actions to check SQL files
 | `schema-file` | Yes | | Path to the SQL DDL file defining tables, columns, and `NOT NULL` constraints. |
 | `sql-file` | No | `""` | Path to a `.sql` file or a directory of `.sql` files to scan. |
 | `query` | No | `""` | Inline SQL query string to scan instead of `sql-file`. |
-| `fail-on-blocked` | No | `"true"` | Exit non-zero when any `NOT IN (SELECT ...)` subquery is blocked. Set to `"false"` for warning mode. |
+| `rules` | No | `"all"` | Comma-separated rule IDs (`rule01`, `rule02`, `rule04`, `rule05`, `rule07`, `rule10`) or `"all"`. |
+| `fail-on-blocked` | No | `"true"` | Exit non-zero when any SQL rewrite check is blocked. Set to `"false"` for warning mode. |
 
 Provide either `sql-file` or `query`.
 
@@ -67,10 +80,10 @@ Provide either `sql-file` or `query`.
 
 | Output | Description |
 | :--- | :--- |
-| `status` | `passed` when zero subqueries are blocked, otherwise `blocked`. |
-| `passed` | `"true"` when zero subqueries are blocked, otherwise `"false"`. |
-| `checked_count` | Number of `NOT IN (SELECT ...)` subqueries checked. |
-| `blocked_count` | Number of `NOT IN (SELECT ...)` subqueries blocked. |
+| `status` | `passed` when zero checks are blocked, otherwise `blocked`. |
+| `passed` | `"true"` when zero checks are blocked, otherwise `"false"`. |
+| `checked_count` | Number of SQL rewrite checks evaluated. |
+| `blocked_count` | Number of SQL rewrite checks blocked. |
 | `summary` | Single-line count of allowed and blocked checks. |
 
 ## Build and Verify

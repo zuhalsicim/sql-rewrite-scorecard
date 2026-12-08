@@ -1,6 +1,6 @@
 name: "SQL 3VL Rewrite Guard"
 author: "Zuhal Karadavut (ZuhalSicim)"
-description: "Check SQL NOT IN subqueries against schema NOT NULL, collation, and outer-join nullability rules verified in Lean 4."
+description: "Check SQL queries against Lean 4-verified 3VL equivalence rules for NULL, outer joins, COUNT, and NOT IN."
 branding:
   icon: "shield"
   color: "blue"
@@ -17,8 +17,12 @@ inputs:
     description: "Inline SQL query string to check instead of a file path."
     required: false
     default: ""
+  rules:
+    description: "Comma-separated rules to enforce (all, rule01, rule02, rule04, rule05, rule07, rule10)."
+    required: false
+    default: "all"
   fail-on-blocked:
-    description: "Exit non-zero when any NOT IN subquery is blocked."
+    description: "Exit non-zero when any SQL rewrite check is blocked."
     required: false
     default: "true"
 
@@ -30,13 +34,13 @@ outputs:
     description: "Lowercase boolean string: true when zero queries are blocked, else false."
     value: ${{ steps.gate.outputs.passed }}
   checked_count:
-    description: "Number of NOT IN (SELECT ...) subqueries checked."
+    description: "Number of SQL rewrite checks evaluated."
     value: ${{ steps.gate.outputs.checked_count }}
   blocked_count:
-    description: "Number of NOT IN (SELECT ...) subqueries blocked."
+    description: "Number of SQL rewrite checks blocked."
     value: ${{ steps.gate.outputs.blocked_count }}
   summary:
-    description: "Single-line summary of allowed and blocked subquery checks."
+    description: "Single-line summary of allowed and blocked SQL rewrite checks."
     value: ${{ steps.gate.outputs.summary }}
 
 runs:
@@ -49,11 +53,13 @@ runs:
         SQL_GATE_SCHEMA_FILE: ${{ inputs.schema-file }}
         SQL_GATE_SQL_FILE: ${{ inputs.sql-file }}
         SQL_GATE_QUERY: ${{ inputs.query }}
+        SQL_GATE_RULES: ${{ inputs.rules }}
         SQL_GATE_FAIL_ON_BLOCKED: ${{ inputs.fail-on-blocked }}
       run: |
         set -euo pipefail
         args=(
           --schema "$SQL_GATE_SCHEMA_FILE"
+          --rules "$SQL_GATE_RULES"
           --github-output
           --github-step-summary
         )

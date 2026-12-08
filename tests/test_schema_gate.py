@@ -13,11 +13,13 @@ from pathlib import Path
 from unittest import mock
 
 from schema_gate import (
+    SUPPORTED_RULES,
     QueryFinding,
     ScanReport,
     allow_not_in_to_not_exists,
     load_schema_connection,
     main,
+    parse_rules,
     scan_sql_path,
     scan_sql_text,
 )
@@ -649,7 +651,8 @@ class TestSchemaGateCLI(unittest.TestCase):
 
             summary_md = gh_summary.read_text(encoding="utf-8")
             self.assertIn("### SQL 3VL Rewrite Guard", summary_md)
-            self.assertIn("| Blocked |", summary_md)
+            self.assertIn("| Status | Rule | Lean Theorem | Source | Line | Expression | Reason |", summary_md)
+            self.assertIn("| Blocked | `rule01` | `rule01_unsound_outer_null` |", summary_md)
             self.assertIn("`m.x NOT IN r.y`", summary_md)
 
     def test_scan_handles_aliases_union_cte_collation_and_fail_closed_expressions(
@@ -755,6 +758,470 @@ class TestSchemaGateCLI(unittest.TestCase):
                     ]
                 )
             self.assertEqual(ctx_both.exception.code, 2)
+
+
+class TestMultiRuleEquivalenceGuard(unittest.TestCase):
+    def _schema_conn(self) -> sqlite3.Connection:
+        return _load(
+            [
+                "CREATE TABLE s (id INT NOT NULL, label TEXT NOT NULL);",
+                "CREATE TABLE m (id INT NOT NULL, x INT NOT NULL, note TEXT);",
+                "CREATE TABLE r (y INT NOT NULL, opt INT);",
+                "CREATE TABLE nullable_t (x INT, c INT);",
+            ]
+        )
+
+    def _run_cli(
+        self,
+        argv: list[str],
+        *,
+        env: dict[str, str] | None = None,
+    ) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        patch_env = env if env is not None else {}
+        with (
+            mock.patch.dict(os.environ, patch_env, clear=False),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = main(argv)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_rule01_theorem_attribution_in_findings(self) -> None:
+        conn = self._schema_conn()
+        try:
+            sound = scan_sql_text(conn, "SELECT s.id FROM s WHERE s.id NOT IN (SELECT y FROM r)")
+            self.assertEqual(len(sound), 1)
+            self.assertEqual(sound[0].rule, "rule01")
+            self.assertEqual(sound[0].lean_theorem, "rule01_sound_not_null")
+            self.assertTrue(sound[0].allowed)
+
+            outer_null = scan_sql_text(conn, "SELECT nullable_t.x FROM nullable_t WHERE x NOT IN (SELECT y FROM r)")
+            self.assertEqual(len(outer_null), 1)
+            self.assertEqual(outer_null[0].rule, "rule01")
+            self.assertEqual(outer_null[0].lean_theorem, "rule01_unsound_outer_null")
+            self.assertFalse(outer_null[0].allowed)
+
+            inner_null = scan_sql_text(conn, "SELECT s.id FROM s WHERE s.id NOT IN (SELECT opt FROM r)")
+            self.assertEqual(len(inner_null), 1)
+            self.assertEqual(inner_null[0].rule, "rule01")
+            self.assertEqual(inner_null[0].lean_theorem, "rule01_unsound_nullable")
+            self.assertFalse(inner_null[0].allowed)
+        finally:
+            conn.close()
+
+    def test_rule02_count_col_sound_nullable_outer_join_and_expressions(self) -> None:
+        conn = self._schema_conn()
+        try:
+            # Sound NOT NULL column
+            sound = scan_sql_text(conn, "SELECT COUNT(m.x) FROM m")
+            self.assertEqual(len(sound), 1)
+            self.assertTrue(sound[0].allowed)
+            self.assertEqual(sound[0].rule, "rule02")
+            self.assertEqual(sound[0].lean_theorem, "rule02_sound_not_null")
+            self.assertEqual(sound[0].display_expression(), "COUNT(m.x)")
+
+            # Preserved side of LEFT JOIN with NOT NULL column is sound
+            preserved = scan_sql_text(conn, "SELECT COUNT(s.id) FROM s LEFT JOIN m ON s.id = m.id")
+            self.assertEqual(len(preserved), 1)
+            self.assertTrue(preserved[0].allowed)
+            self.assertEqual(preserved[0].lean_theorem, "rule02_sound_not_null")
+
+            # Nullable column is blocked
+            nullable = scan_sql_text(conn, "SELECT COUNT(m.note) FROM m")
+            self.assertEqual(len(nullable), 1)
+            self.assertFalse(nullable[0].allowed)
+            self.assertEqual(nullable[0].rule, "rule02")
+            self.assertEqual(nullable[0].lean_theorem, "rule02_unsound_nullable")
+            self.assertIn("nullable", nullable[0].reason.lower())
+
+            # Outer-join null-extended NOT NULL column is blocked
+            outer_ext = scan_sql_text(conn, "SELECT COUNT(m.x) FROM s LEFT JOIN m ON s.id = m.id")
+            self.assertEqual(len(outer_ext), 1)
+            self.assertFalse(outer_ext[0].allowed)
+            self.assertEqual(outer_ext[0].lean_theorem, "rule02_unsound_nullable")
+            self.assertIn("outer join", outer_ext[0].reason.lower())
+
+            # Expression and unknown column fail closed
+            expr_blocked = scan_sql_text(conn, "SELECT COUNT(m.x + 1), COUNT(NULL), COUNT(missing_col) FROM m")
+            self.assertEqual(len(expr_blocked), 3)
+            self.assertTrue(all(not item.allowed for item in expr_blocked))
+            self.assertTrue(all(item.rule == "rule02" for item in expr_blocked))
+            self.assertTrue(all(item.lean_theorem == "rule02_unsound_nullable" for item in expr_blocked))
+
+            # COUNT(*), COUNT(DISTINCT col), and COUNT(1) are ignored
+            ignored = scan_sql_text(conn, "SELECT COUNT(*), COUNT(DISTINCT m.note), COUNT(1) FROM m")
+            self.assertEqual(ignored, [])
+        finally:
+            conn.close()
+
+    def test_rule04_tautology_or_sound_nullable_and_outer_join(self) -> None:
+        conn = self._schema_conn()
+        try:
+            # Sound NOT NULL column with <> and !=
+            sound = scan_sql_text(conn, "SELECT m.x FROM m WHERE m.x = 5 OR m.x <> 5")
+            self.assertEqual(len(sound), 1)
+            self.assertTrue(sound[0].allowed)
+            self.assertEqual(sound[0].rule, "rule04")
+            self.assertEqual(sound[0].lean_theorem, "rule04_sound_not_null")
+
+            sound_bang = scan_sql_text(conn, "SELECT m.x FROM m WHERE m.id = 1 AND (5 != m.x OR m.x = 5)")
+            self.assertEqual(len(sound_bang), 1)
+            self.assertTrue(sound_bang[0].allowed)
+            self.assertEqual(sound_bang[0].lean_theorem, "rule04_sound_not_null")
+
+            # Nullable column is blocked
+            nullable = scan_sql_text(conn, "SELECT x FROM nullable_t WHERE x = 5 OR x <> 5")
+            self.assertEqual(len(nullable), 1)
+            self.assertFalse(nullable[0].allowed)
+            self.assertEqual(nullable[0].rule, "rule04")
+            self.assertEqual(nullable[0].lean_theorem, "rule04_unsound_nullable")
+
+            # Nullable second operand column is blocked
+            col_vs_nullable = scan_sql_text(
+                conn,
+                "SELECT m.x FROM m INNER JOIN r ON m.id = r.y WHERE m.x = r.opt OR m.x != r.opt",
+            )
+            self.assertEqual(len(col_vs_nullable), 1)
+            self.assertFalse(col_vs_nullable[0].allowed)
+            self.assertEqual(col_vs_nullable[0].lean_theorem, "rule04_unsound_nullable")
+
+            # Outer-join null-extended NOT NULL column is blocked
+            outer_ext = scan_sql_text(
+                conn,
+                "SELECT s.id FROM s LEFT JOIN m ON s.id = m.id WHERE m.x = 5 OR m.x <> 5",
+                rules="rule04",
+            )
+            self.assertEqual(len(outer_ext), 1)
+            self.assertFalse(outer_ext[0].allowed)
+            self.assertEqual(outer_ext[0].rule, "rule04")
+            self.assertEqual(outer_ext[0].lean_theorem, "rule04_unsound_nullable")
+            self.assertIn("outer join", outer_ext[0].reason.lower())
+
+            # NULL literal operand is blocked
+            null_lit = scan_sql_text(conn, "SELECT m.x FROM m WHERE m.x = NULL OR m.x <> NULL")
+            self.assertEqual(len(null_lit), 1)
+            self.assertFalse(null_lit[0].allowed)
+            self.assertEqual(null_lit[0].lean_theorem, "rule04_unsound_nullable")
+        finally:
+            conn.close()
+
+    def test_rule05_outer_join_where_pushdown_operators_and_exclusions(self) -> None:
+        conn = self._schema_conn()
+        try:
+            # LEFT JOIN filtering null-producing side across supported operators
+            ops_sql = (
+                "SELECT s.id FROM s LEFT JOIN m ON s.id = m.id "
+                "WHERE m.x = 99 AND m.x <> 1 AND m.x != 2 AND m.x < 10 "
+                "AND m.x <= 20 AND m.x > 0 AND m.x >= 5 AND m.x IN (1, 2) "
+                "AND m.note LIKE 'a%' AND m.x BETWEEN 1 AND 100"
+            )
+            findings = scan_sql_text(conn, ops_sql, rules="rule05")
+            self.assertEqual(len(findings), 10)
+            self.assertTrue(all(not item.allowed for item in findings))
+            self.assertTrue(all(item.rule == "rule05" for item in findings))
+            self.assertTrue(all(item.lean_theorem == "rule05_unsound_outer_join" for item in findings))
+
+            # RIGHT JOIN and FULL OUTER JOIN
+            right_findings = scan_sql_text(
+                conn,
+                "SELECT s.id FROM m RIGHT JOIN s ON s.id = m.id WHERE 99 = m.x",
+                rules="rule05",
+            )
+            self.assertEqual(len(right_findings), 1)
+            self.assertFalse(right_findings[0].allowed)
+            self.assertEqual(right_findings[0].outer_column, "m.x")
+
+            full_findings = scan_sql_text(
+                conn,
+                "SELECT s.id FROM s FULL OUTER JOIN m ON s.id = m.id WHERE s.id = 1 AND m.x = 2",
+                rules="rule05",
+            )
+            self.assertEqual(len(full_findings), 2)
+            self.assertTrue(all(item.lean_theorem == "rule05_unsound_outer_join" for item in full_findings))
+
+            # Self-join distinguishes preserved alias m1 from null-producing alias m2
+            self_join = scan_sql_text(
+                conn,
+                "SELECT m1.id FROM m AS m1 LEFT JOIN m AS m2 ON m1.id = m2.id WHERE m1.x = 1 AND m2.x = 2",
+                rules="rule05",
+            )
+            self.assertEqual(len(self_join), 1)
+            self.assertEqual(self_join[0].outer_column, "m2.x")
+
+            # IS NULL / IS NOT NULL, preserved side, and INNER JOIN are NOT flagged
+            safe_sql = (
+                "SELECT s.id FROM s LEFT JOIN m ON s.id = m.id WHERE m.x IS NULL AND m.note IS NOT NULL AND s.id = 1;"
+                "SELECT s.id FROM s INNER JOIN m ON s.id = m.id WHERE m.x = 99;"
+            )
+            self.assertEqual(scan_sql_text(conn, safe_sql, rules="rule05"), [])
+        finally:
+            conn.close()
+
+    def test_rule07_not_in_literal_list_with_null(self) -> None:
+        conn = self._schema_conn()
+        try:
+            # Always flagged even on NOT NULL column
+            blocked = scan_sql_text(conn, "SELECT s.id FROM s WHERE s.id NOT IN (2, NULL)")
+            self.assertEqual(len(blocked), 1)
+            self.assertFalse(blocked[0].allowed)
+            self.assertEqual(blocked[0].rule, "rule07")
+            self.assertEqual(blocked[0].lean_theorem, "rule07_not_in_with_null_always_false")
+            self.assertEqual(blocked[0].outer_column, "s.id")
+            self.assertEqual(blocked[0].inner_column, "(2, NULL)")
+
+            # Parenthesized NULL element inside list
+            paren_null = scan_sql_text(conn, "SELECT m.x FROM m WHERE m.x NOT IN (1, (NULL), 3)")
+            self.assertEqual(len(paren_null), 1)
+            self.assertFalse(paren_null[0].allowed)
+            self.assertEqual(paren_null[0].rule, "rule07")
+
+            # List without NULL is not flagged
+            safe = scan_sql_text(conn, "SELECT s.id FROM s WHERE s.id NOT IN (1, 2, 3)")
+            self.assertEqual(safe, [])
+        finally:
+            conn.close()
+
+    def test_rule10_self_equality_sound_nullable_outer_join_and_non_matches(self) -> None:
+        conn = self._schema_conn()
+        try:
+            # Sound NOT NULL column
+            sound = scan_sql_text(conn, "SELECT m.x FROM m WHERE m.x = m.x")
+            self.assertEqual(len(sound), 1)
+            self.assertTrue(sound[0].allowed)
+            self.assertEqual(sound[0].rule, "rule10")
+            self.assertEqual(sound[0].lean_theorem, "rule10_sound_not_null")
+            self.assertEqual(sound[0].display_expression(), "m.x = m.x")
+
+            # Qualified vs unqualified same column
+            mixed = scan_sql_text(conn, "SELECT m.x FROM m WHERE m.x = x")
+            self.assertEqual(len(mixed), 1)
+            self.assertTrue(mixed[0].allowed)
+
+            # Nullable column is blocked
+            nullable = scan_sql_text(conn, "SELECT x FROM nullable_t WHERE x = x")
+            self.assertEqual(len(nullable), 1)
+            self.assertFalse(nullable[0].allowed)
+            self.assertEqual(nullable[0].rule, "rule10")
+            self.assertEqual(nullable[0].lean_theorem, "rule10_unsound_nullable")
+
+            # Outer-join null-extended NOT NULL column is blocked
+            outer_ext = scan_sql_text(
+                conn,
+                "SELECT s.id FROM s LEFT JOIN m ON s.id = m.id WHERE m.x = m.x",
+                rules="rule10",
+            )
+            self.assertEqual(len(outer_ext), 1)
+            self.assertFalse(outer_ext[0].allowed)
+            self.assertEqual(outer_ext[0].lean_theorem, "rule10_unsound_nullable")
+            self.assertIn("outer join", outer_ext[0].reason.lower())
+
+            # Self-join comparing distinct aliases and literal 1 = 1 are NOT flagged
+            non_self = scan_sql_text(
+                conn,
+                "SELECT m1.x FROM m AS m1 INNER JOIN m AS m2 ON m1.id = m2.id WHERE m1.x = m2.x AND 1 = 1",
+            )
+            self.assertEqual(non_self, [])
+
+            # Unknown column self-equality fails closed
+            unknown = scan_sql_text(conn, "SELECT m.x FROM m WHERE ghost = ghost")
+            self.assertEqual(len(unknown), 1)
+            self.assertFalse(unknown[0].allowed)
+            self.assertEqual(unknown[0].lean_theorem, "rule10_unsound_nullable")
+        finally:
+            conn.close()
+
+    def test_rules_cli_filtering_invalid_rules_json_and_step_summary(self) -> None:
+        self.assertEqual(parse_rules("all"), frozenset(SUPPORTED_RULES))
+        self.assertEqual(parse_rules("rule01, RULE05 ,rule07"), frozenset({"rule01", "rule05", "rule07"}))
+        with self.assertRaises(ValueError):
+            parse_rules("rule99")
+        with self.assertRaises(ValueError):
+            parse_rules("")
+        with self.assertRaises(ValueError):
+            parse_rules("rule01,,rule02")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema = root / "schema.sql"
+            schema.write_text(
+                "\n".join(
+                    [
+                        "CREATE TABLE s (id INT NOT NULL);",
+                        "CREATE TABLE m (id INT NOT NULL, x INT NOT NULL, note TEXT);",
+                        "CREATE TABLE r (y INT NOT NULL);",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            sql_file = root / "multi.sql"
+            sql_file.write_text(
+                "\n".join(
+                    [
+                        "SELECT COUNT(m.note) FROM m;",
+                        "SELECT s.id FROM s LEFT JOIN m ON s.id = m.id WHERE m.x = 99;",
+                        "SELECT s.id FROM s WHERE s.id NOT IN (1, NULL);",
+                        "SELECT m.note FROM m WHERE m.note = 'a' OR m.note <> 'a';",
+                        "SELECT m.note FROM m WHERE m.note = m.note;",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # Invalid rule ID exits 1 with clean error message
+            code_bad, _, err_bad = self._run_cli(
+                ["--schema", str(schema), "--sql-file", str(sql_file), "--rules", "rule01,bogus"]
+            )
+            self.assertEqual(code_bad, 1)
+            self.assertIn("Unknown rule ID(s): bogus", err_bad)
+
+            # Filtering to rule01 finds zero violations and exits 0
+            code_r1, out_r1, err_r1 = self._run_cli(
+                ["--schema", str(schema), "--sql-file", str(sql_file), "--rules", "rule01", "--json"]
+            )
+            self.assertEqual(code_r1, 0)
+            self.assertEqual(err_r1, "")
+            payload_r1 = json.loads(out_r1)
+            self.assertEqual(payload_r1["checked_count"], 0)
+            self.assertEqual(payload_r1["blocked_count"], 0)
+
+            # Subset filtering --rules rule05,rule07
+            code_sub, out_sub, _ = self._run_cli(
+                ["--schema", str(schema), "--sql-file", str(sql_file), "--rules", "rule05,rule07", "--json"]
+            )
+            self.assertEqual(code_sub, 1)
+            payload_sub = json.loads(out_sub)
+            self.assertEqual(payload_sub["blocked_count"], 2)
+            self.assertEqual({item["rule"] for item in payload_sub["findings"]}, {"rule05", "rule07"})
+            self.assertEqual(
+                {item["lean_theorem"] for item in payload_sub["findings"]},
+                {"rule05_unsound_outer_join", "rule07_not_in_with_null_always_false"},
+            )
+
+            # Full scan with step summary checks all 5 rules + Markdown columns
+            gh_summary = root / "summary.md"
+            code_all, out_all, _ = self._run_cli(
+                [
+                    "--schema",
+                    str(schema),
+                    "--sql-file",
+                    str(sql_file),
+                    "--json",
+                    "--github-step-summary",
+                ],
+                env={"GITHUB_STEP_SUMMARY": str(gh_summary)},
+            )
+            self.assertEqual(code_all, 1)
+            payload_all = json.loads(out_all)
+            self.assertEqual(payload_all["checked_count"], 5)
+            self.assertEqual(payload_all["blocked_count"], 5)
+            self.assertEqual(
+                {item["rule"] for item in payload_all["findings"]},
+                {"rule02", "rule04", "rule05", "rule07", "rule10"},
+            )
+            summary_md = gh_summary.read_text(encoding="utf-8")
+            self.assertIn("| Status | Rule | Lean Theorem | Source | Line | Expression | Reason |", summary_md)
+            self.assertIn("`rule02_unsound_nullable`", summary_md)
+            self.assertIn("`rule04_unsound_nullable`", summary_md)
+            self.assertIn("`rule05_unsound_outer_join`", summary_md)
+            self.assertIn("`rule07_not_in_with_null_always_false`", summary_md)
+            self.assertIn("`rule10_unsound_nullable`", summary_md)
+
+            # scan_sql_path with rules parameter
+            conn = load_schema_connection(schema)
+            try:
+                path_findings = scan_sql_path(conn, sql_file, rules=["rule02", "rule10"])
+                self.assertEqual({item.rule for item in path_findings}, {"rule02", "rule10"})
+            finally:
+                conn.close()
+
+    def test_derived_projections_shadowed_bools_case_is_null_collation_and_having_edge_cases(
+        self,
+    ) -> None:
+        conn = _load(
+            [
+                "CREATE TABLE s (id INT NOT NULL);",
+                "CREATE TABLE m (id INT NOT NULL, x INT NOT NULL);",
+                "CREATE TABLE flags (true INT);",
+                "CREATE TABLE t_bin (a TEXT COLLATE BINARY NOT NULL);",
+                "CREATE TABLE t_nc (b TEXT COLLATE NOCASE NOT NULL);",
+            ]
+        )
+        try:
+            # Derived table and CTE projections must fail closed instead of borrowing base NOT NULL
+            derived_count = scan_sql_text(conn, "SELECT COUNT(d.x) FROM (SELECT NULL AS x FROM m) d")
+            self.assertEqual(len(derived_count), 1)
+            self.assertFalse(derived_count[0].allowed)
+            self.assertEqual(derived_count[0].rule, "rule02")
+
+            cte_self_eq = scan_sql_text(conn, "WITH c AS (SELECT NULL AS x FROM m) SELECT c.x FROM c WHERE c.x = c.x")
+            self.assertEqual(len(cte_self_eq), 1)
+            self.assertFalse(cte_self_eq[0].allowed)
+            self.assertEqual(cte_self_eq[0].rule, "rule10")
+
+            # Shadowed column named `true` is checked; unshadowed TRUE literal and COUNT() are skipped
+            shadowed = scan_sql_text(conn, "SELECT COUNT(true) FROM flags")
+            self.assertEqual(len(shadowed), 1)
+            self.assertFalse(shadowed[0].allowed)
+            self.assertEqual(shadowed[0].lean_theorem, "rule02_unsound_nullable")
+
+            self.assertEqual(scan_sql_text(conn, "SELECT COUNT(), COUNT(TRUE), COUNT(FALSE) FROM m"), [])
+
+            # IS NULL inside CASE must not disable outer Rule 05 comparison check
+            case_r5 = scan_sql_text(
+                conn,
+                "SELECT s.id FROM s LEFT JOIN m ON s.id = m.id WHERE m.x = CASE WHEN s.id IS NULL THEN 2 ELSE 1 END",
+                rules="rule05",
+            )
+            self.assertEqual(len(case_r5), 1)
+            self.assertFalse(case_r5[0].allowed)
+            self.assertEqual(case_r5[0].lean_theorem, "rule05_unsound_outer_join")
+
+            # Swapped Rule 04 operands with mismatched collations must be blocked; same-order allowed
+            swapped_coll = scan_sql_text(
+                conn,
+                "SELECT t_bin.a FROM t_bin INNER JOIN t_nc ON 1 = 1 WHERE t_bin.a = t_nc.b OR t_nc.b <> t_bin.a",
+                rules="rule04",
+            )
+            self.assertEqual(len(swapped_coll), 1)
+            self.assertFalse(swapped_coll[0].allowed)
+            self.assertEqual(swapped_coll[0].lean_theorem, "")
+            self.assertIn("collation", swapped_coll[0].reason.lower())
+
+            same_order_coll = scan_sql_text(
+                conn,
+                "SELECT t_bin.a FROM t_bin INNER JOIN t_nc ON 1 = 1 WHERE t_bin.a = t_nc.b OR t_bin.a <> t_nc.b",
+                rules="rule04",
+            )
+            self.assertEqual(len(same_order_coll), 1)
+            self.assertTrue(same_order_coll[0].allowed)
+            self.assertEqual(same_order_coll[0].lean_theorem, "rule04_sound_not_null")
+
+            # Nested NOT IN (..., NULL) inside an outer NOT IN value list expression
+            nested_r7 = scan_sql_text(
+                conn,
+                "SELECT s.id FROM s WHERE s.id NOT IN (CASE WHEN s.id NOT IN (2, NULL) THEN 3 ELSE 1 END)",
+                rules="rule07",
+            )
+            self.assertEqual(len(nested_r7), 1)
+            self.assertFalse(nested_r7[0].allowed)
+            self.assertEqual(nested_r7[0].lean_theorem, "rule07_not_in_with_null_always_false")
+
+            # HAVING is not approved from base-table NOT NULL alone
+            self.assertEqual(scan_sql_text(conn, "SELECT COUNT(*) FROM m HAVING x = x"), [])
+            self.assertEqual(scan_sql_text(conn, "SELECT COUNT(*) FROM m HAVING x = 1 OR x <> 1"), [])
+
+            # Rule 01 collation block leaves lean_theorem empty
+            r1_coll = scan_sql_text(conn, "SELECT a FROM t_bin WHERE a NOT IN (SELECT b FROM t_nc)", rules="rule01")
+            self.assertEqual(len(r1_coll), 1)
+            self.assertFalse(r1_coll[0].allowed)
+            self.assertEqual(r1_coll[0].lean_theorem, "")
+            self.assertIn("collation", r1_coll[0].reason.lower())
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":
