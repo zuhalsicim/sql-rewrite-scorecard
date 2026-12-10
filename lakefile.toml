@@ -1,5 +1,9 @@
 name = "sql-rewrite-scorecard"
-version = "0.1.0"
+version = "0.2.0"
+description = "Machine-checked Lean 4 verification of 10 SQL query optimizer rewrites under Kleene three-valued logic (0 sorry, 0 Classical.choice)"
+license = "Apache-2.0"
+homepage = "https://zuhalsicimkaradavut.com/sql-null/"
+keywords = ["sql", "three-valued-logic", "formal-verification", "query-optimization"]
 defaultTargets = ["SqlScorecard"]
 
 [[lean_lib]]
