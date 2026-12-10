@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="228" viewBox="0 0 880 228" role="img" aria-label="sql-rewrite-scorecard verification flow">
+  <rect x="0.75" y="0.75" width="878.5" height="226.5" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="24" y="28" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="1.1" fill="#1E3A8A">SQL THREE-VALUED LOGIC REWRITE VERIFICATION · LEAN 4 + SQLITE3 + DUCKDB</text>
+
+  <!-- Stage 1: Failure Mode -->
+  <rect x="22" y="42" width="258" height="148" rx="9" fill="#FFF5F5" stroke="#FCA5A5" stroke-width="1.3"/>
+  <text x="36" y="65" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#B91C1C">1. UNSOUND 2VL REWRITES</text>
+  <text x="36" y="85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1E293B">Silent Query Flips on NULL</text>
+  <line x1="36" y1="96" x2="266" y2="96" stroke="#FECACA" stroke-width="1"/>
+  <text x="36" y="118" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#334155">NOT IN -> NOT EXISTS on NULL</text>
+  <text x="36" y="140" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#334155">OUTER JOIN nonnull=True leak</text>
+  <text x="36" y="168" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#B91C1C">Caught tobymao/sqlglot#9542 (8/8)</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="284" y1="116" x2="306" y2="116" stroke="#64748B" stroke-width="1.8"/>
+  <polygon points="306,111 314,116 306,121" fill="#64748B"/>
+
+  <!-- Stage 2: Proof / Formal Kernel -->
+  <rect x="318" y="42" width="252" height="148" rx="9" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.3"/>
+  <text x="332" y="65" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#1D4ED8">2. KLEENE 3VL IN LEAN 4.36.0</text>
+  <text x="332" y="85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1E293B">10 Rules · 25 Theorems</text>
+  <line x1="332" y1="96" x2="556" y2="96" stroke="#BFDBFE" stroke-width="1"/>
+  <text x="332" y="118" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#334155">TRUE | FALSE | UNKNOWN algebra</text>
+  <text x="332" y="140" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#334155">Counterexample + exact gate</text>
+  <text x="332" y="168" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1D4ED8">0 sorry · 0 Classical.choice</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="574" y1="116" x2="596" y2="116" stroke="#64748B" stroke-width="1.8"/>
+  <polygon points="596,111 604,116 596,121" fill="#64748B"/>
+
+  <!-- Stage 3: Verified Engine / Gate -->
+  <rect x="608" y="42" width="250" height="148" rx="9" fill="#F0FDFA" stroke="#5EEAD4" stroke-width="1.3"/>
+  <text x="622" y="65" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#0F766E">3. SCHEMA GATE & CI ACTION</text>
+  <text x="622" y="85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1E293B">10/10 SQLite3 & DuckDB Parity</text>
+  <line x1="622" y1="96" x2="844" y2="96" stroke="#99F6E4" stroke-width="1"/>
+  <text x="622" y="118" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#334155">Blocks nullable & outer-join bugs</text>
+  <text x="622" y="140" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#334155">Certifies NOT NULL equivalence</text>
+  <text x="622" y="168" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0F766E">Interactive lab: /sql-null/</text>
+
+  <text x="24" y="212" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#64748B">DOI 10.5281/zenodo.24952532 · Live GitHub Marketplace Action: zuhalsicim/sql-rewrite-scorecard@v0</text>
+</svg>

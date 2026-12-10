@@ -9,6 +9,10 @@
   <a href="https://zuhalsicimkaradavut.com/sql-null/"><img src="https://img.shields.io/badge/Author-zuhalsicimkaradavut.com-2C3E50.svg" alt="zuhalsicimkaradavut.com"></a>
 </p>
 
+<p align="center">
+  <img src="assets/overview.svg" alt="sql-rewrite-scorecard overview diagram" width="100%">
+</p>
+
 A standalone, machine-checked Lean 4.36.0 verification suite auditing 10 common SQL query rewrites under Kleene strong three-valued logic, nullable columns, and outer joins.
 
 Query optimizers, engineers, and Text-to-SQL models routinely rewrite SQL predicates and joins using intuitions from classical two-valued logic. Under SQL three-valued logic (`TRUE`, `FALSE`, `UNKNOWN`), several familiar rewrites silently change query results unless specific schema constraints hold. Other rewrites remain universally sound even when `NULL` values appear.
