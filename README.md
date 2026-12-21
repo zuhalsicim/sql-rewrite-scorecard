@@ -1,21 +1,26 @@
 # SQL Rewrite Soundness Scorecard
 
-<p>
+Seven of ten common SQL query rewrites silently change query results under Kleene three-valued logic when a column is nullable or null-extended by an outer join; this Lean 4.36.0 suite constructively proves or refutes all 10 rules with zero `sorry`, matches SQLite3 and DuckDB 10/10, and exposed an outer-join `NOT NULL` bug in `sqlglot` ([#9542](https://github.com/tobymao/sqlglot/issues/9542)).
+
+<p align="center">
+  <a href="https://zuhalsicimkaradavut.com/sql-null/">
+    <img src="assets/overview.svg" alt="sql-rewrite-scorecard overview diagram" width="100%">
+  </a>
+</p>
+
+**Interactive browser demo:** [SQL Three-Valued Logic Lab](https://zuhalsicimkaradavut.com/sql-null/) · **10-rule table:** [SCORECARD.md](SCORECARD.md) · **Engine & optimizer audit:** [OPTIMIZER_AUDIT.md](OPTIMIZER_AUDIT.md) · **Author:** [Zuhal Karadavut](https://zuhalsicimkaradavut.com)
+
+```sh
+lake build && lake env lean SqlScorecard/AxiomsCheck.lean
+python3 -m unittest discover -s tests -v
+```
+
+<p align="left">
   <a href="https://github.com/marketplace/actions/sql-3vl-rewrite-guard"><img src="https://img.shields.io/badge/GitHub%20Marketplace-SQL%203VL%20Rewrite%20Guard-blue?logo=github" alt="GitHub Marketplace"></a>
   <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml"><img src="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://doi.org/10.5281/zenodo.24952532"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24952532.svg" alt="DOI"></a>
-  <a href="lean-toolchain"><img src="https://img.shields.io/badge/Lean-4.36.0-1B6B73.svg" alt="Lean 4.36.0"></a>
-  <a href="SqlScorecard/AxiomsCheck.lean"><img src="https://img.shields.io/badge/sorry-0-1B6B73.svg" alt="0 sorry"></a>
-  <a href="https://zuhalsicimkaradavut.com/sql-null/"><img src="https://img.shields.io/badge/Author-zuhalsicimkaradavut.com-2C3E50.svg" alt="zuhalsicimkaradavut.com"></a>
+  <a href="SqlScorecard/AxiomsCheck.lean"><img src="https://img.shields.io/badge/Lean_4.36.0-0_sorry-1B6B73.svg" alt="Lean 4.36.0, 0 sorry"></a>
 </p>
-
-<p align="center">
-  <img src="assets/overview.svg" alt="sql-rewrite-scorecard overview diagram" width="100%">
-</p>
-
-A standalone, machine-checked Lean 4.36.0 verification suite auditing 10 common SQL query rewrites under Kleene strong three-valued logic, nullable columns, and outer joins.
-
-Query optimizers, engineers, and Text-to-SQL models routinely rewrite SQL predicates and joins using intuitions from classical two-valued logic. Under SQL three-valued logic (`TRUE`, `FALSE`, `UNKNOWN`), several familiar rewrites silently change query results unless specific schema constraints hold. Other rewrites remain universally sound even when `NULL` values appear.
 
 Every soundness proof and counterexample in this repository is checked constructively by the Lean 4 kernel with zero external dependencies, zero `sorry`, zero custom `axiom` declarations, and zero `Classical.choice`.
 
