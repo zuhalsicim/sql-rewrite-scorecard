@@ -4,6 +4,8 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-22
+
 ### Fixed
 - Rule 1 allowed `x NOT IN (SELECT a FROM t GROUP BY ROLLUP (a))` when `a` is `NOT NULL`. The total row still has `NULL` in `a`, so `NOT IN` drops every row and `NOT EXISTS` does not. The gate now blocks `ROLLUP`, `CUBE` and `GROUPING SETS` in the subquery, in a CTE or derived table it reads from, and around a `NOT IN` in `HAVING`. A `NOT IN` in `WHERE` runs before the total row exists and stays allowed.
 - With two or more `NOT IN` in one statement, Rule 1 missed that a column of the surrounding query can be `NULL` after an outer join.
