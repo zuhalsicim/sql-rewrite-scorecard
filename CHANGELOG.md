@@ -4,14 +4,23 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-22
+
 ### Added
 - `engines/`: random queries about `NULL` run on DuckDB, SQLite, sqlglot, DataFusion and Polars. It found two cases where Polars 2.2.0 returns wrong rows.
 - `study/`: 38 pairs of queries put to 16 language models. Every claimed counterexample is executed, and the raw replies are kept.
 
 ### Changed
 - `SCORECARD.md`: rule 9 is sound for `NOT NULL` integers. SQLite also stores `Infinity` in an `INT` column, where the two sides can differ. GPT-6.2 Sol found this in the study.
+- The README and the overview picture use `@v1` of the GitHub Action. `@v0` stays at 0.2.0.
+- The DOI in the README and in `CITATION.cff` now leads to the newest archived version instead of 0.1.0.
+
+### Fixed
+- `assets/overview.svg` was not valid XML, so the overview picture in the README did not show.
 
 ## [1.2.0] - 2026-12-21
+
+Not published as a release of its own. Its changes are part of 1.3.0.
 
 ### Added
 - Modular `src/sql_rewrite_scorecard/` Python package (`models`, `tokens`, `ast_visitors`, `nullability`, `rule_tautology`, `rewrite_rules`, `gate`, `cli`, and `optimizer_audit`) with PEP 561 `py.typed` metadata and `sql-rewrite-gate` / `sql-optimizer-audit` console scripts.

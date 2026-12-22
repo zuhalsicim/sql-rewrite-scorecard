@@ -10,13 +10,13 @@ Under SQL three-valued logic (`TRUE`, `FALSE`, `UNKNOWN`), seven of ten common q
 
 - **Interactive SQL 3VL Lab:** [https://zuhalsicimkaradavut.com/sql-null/](https://zuhalsicimkaradavut.com/sql-null/) · **10-rule table:** [SCORECARD.md](SCORECARD.md) · **Engine & optimizer audit:** [OPTIMIZER_AUDIT.md](OPTIMIZER_AUDIT.md)
 - **Install Python package:** `pip install git+https://github.com/zuhalsicim/sql-rewrite-scorecard.git`
-- **GitHub Marketplace Action:** `uses: zuhalsicim/sql-rewrite-scorecard@v0`
-- **Zenodo Archive:** [https://doi.org/10.5281/zenodo.24952532](https://doi.org/10.5281/zenodo.24952532)
+- **GitHub Marketplace Action:** `uses: zuhalsicim/sql-rewrite-scorecard@v1`
+- **Zenodo Archive:** [https://doi.org/10.5281/zenodo.24952531](https://doi.org/10.5281/zenodo.24952531)
 
 <p align="left">
   <a href="https://github.com/marketplace/actions/sql-3vl-rewrite-guard"><img src="https://img.shields.io/badge/GitHub%20Marketplace-SQL%203VL%20Rewrite%20Guard-blue?logo=github" alt="GitHub Marketplace"></a>
   <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml"><img src="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://doi.org/10.5281/zenodo.24952532"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24952532.svg" alt="DOI"></a>
+  <a href="https://doi.org/10.5281/zenodo.24952531"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24952531.svg" alt="DOI"></a>
   <a href="SqlScorecard/AxiomsCheck.lean"><img src="https://img.shields.io/badge/Lean_4.36.0-0_sorry-1B6B73.svg" alt="Lean 4.36.0, 0 sorry"></a>
 </p>
 
@@ -55,7 +55,7 @@ Run `python examples/quickstart.py` for a self-contained walkthrough across five
 
 ```yaml
 - name: Check SQL queries under three-valued logic
-  uses: zuhalsicim/sql-rewrite-scorecard@v0
+  uses: zuhalsicim/sql-rewrite-scorecard@v1
   with:
     schema-file: db/schema.sql
     sql-file: queries/
@@ -133,6 +133,6 @@ python3 scripts/check_spdx.py
 
 ## Citation and License
 
-Citation metadata is in [CITATION.cff](CITATION.cff) (DOI: [10.5281/zenodo.24952532](https://doi.org/10.5281/zenodo.24952532)).
+Citation metadata is in [CITATION.cff](CITATION.cff) (DOI: [10.5281/zenodo.24952531](https://doi.org/10.5281/zenodo.24952531)).
 Author: Zuhal Karadavut ([zuhalsicimkaradavut.com](https://zuhalsicimkaradavut.com), ORCID [0009-0008-0228-3282](https://orcid.org/0009-0008-0228-3282)).
 Licensed under the [Apache License, Version 2.0](LICENSE); see [NOTICE](NOTICE).
