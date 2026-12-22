@@ -1,6 +1,14 @@
 # SQL Rewrite Soundness Scorecard
 
-Under SQL three-valued logic (`TRUE`, `FALSE`, `UNKNOWN`), seven of ten common query rewrites (`NOT IN` to `NOT EXISTS`, `COUNT(col)` to `COUNT(*)`, tautology elimination, and outer-join predicate pushdown) silently alter returned rows whenever nullable columns, mismatched collations, or unmatched outer-join rows appear. `sql-rewrite-scorecard` pairs 25+ constructive Lean 4.36.0 theorems (`0 sorry`, `0 Classical.choice`) with a zero-dependency Python schema gate and GitHub Action that checks SQL queries against your DDL schema before merge.
+Which SQL rewrites are safe when a column can be `NULL`? `NOT IN` becomes `NOT EXISTS`, `COUNT(col)` becomes
+`COUNT(*)`, the query still runs, and it returns other rows without an error. Of the ten common rewrites
+here, seven are unsafe until the schema or the query meets a condition, two always hold, and one holds only
+in a `WHERE`.
+
+- **Proved.** Each of the ten is proved in Lean 4, the unsafe ones with a counterexample ([SCORECARD.md](SCORECARD.md)).
+- **Checked before merge.** A Python package without dependencies and a GitHub Action read your queries against your schema and block the unsafe ones.
+- **Tried on real engines.** Random queries on five SQL engines found wrong rows in Polars, sqlglot and DataFusion ([engines](engines/README.md)).
+- **Asked of 16 language models.** The strongest made no mistake. GPT-5.4 nano called 16 of 57 unsafe rewrites safe, and one model found an error in the answer key ([study](study/README.md)).
 
 <p align="center">
   <a href="https://zuhalsicimkaradavut.com/sql-null/">
@@ -20,7 +28,7 @@ Under SQL three-valued logic (`TRUE`, `FALSE`, `UNKNOWN`), seven of ten common q
   <a href="SqlScorecard/AxiomsCheck.lean"><img src="https://img.shields.io/badge/Lean_4.36.0-0_sorry-1B6B73.svg" alt="Lean 4.36.0, 0 sorry"></a>
 </p>
 
-## Where Teams Use This
+## What You Can Use It For
 
 - **CI gates on hand-written and ORM-emitted SQL:** Block pull requests where `NOT IN (SELECT ...)`, `COUNT(col)`, or tautology predicates target nullable or outer-join null-extended columns, even when base DDL columns declare `NOT NULL`.
 - **Text-to-SQL and LLM query verification:** Catch generated analytical or clinical SQL queries that silently drop every row on `NOT IN (..., NULL)` or collapse `LEFT JOIN` unmatched rows into inner joins via `WHERE` filters.
