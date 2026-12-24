@@ -250,6 +250,36 @@ class TestSqliteScorecardOracle(unittest.TestCase):
             run_db(ddl_nn, "SELECT id FROM t WHERE TRUE ORDER BY id"),
         )
 
+    def test_set_operations_vs_exists_with_nulls(self) -> None:
+        q_except = "SELECT x FROM r EXCEPT SELECT y FROM s ORDER BY x"
+        q_not_exists = "SELECT DISTINCT x FROM r WHERE NOT EXISTS (SELECT 1 FROM s WHERE s.y = r.x) ORDER BY x"
+        q_intersect = "SELECT x FROM r INTERSECT SELECT y FROM s ORDER BY x"
+        q_exists = "SELECT DISTINCT x FROM r WHERE EXISTS (SELECT 1 FROM s WHERE s.y = r.x) ORDER BY x"
+
+        # EXCEPT and INTERSECT match NULL with NULL, the = inside EXISTS does not
+        ddl_null = [
+            "CREATE TABLE r (x INT);",
+            "INSERT INTO r VALUES (1), (2), (NULL);",
+            "CREATE TABLE s (y INT);",
+            "INSERT INTO s VALUES (2), (NULL);",
+        ]
+        self.assertEqual(run_db(ddl_null, q_except), [(1,)])
+        self.assertEqual(run_db(ddl_null, q_not_exists), [(None,), (1,)])
+        self.assertEqual(run_db(ddl_null, q_intersect), [(None,), (2,)])
+        self.assertEqual(run_db(ddl_null, q_exists), [(2,)])
+
+        # Both columns NOT NULL: each pair returns the same rows
+        ddl_nn = [
+            "CREATE TABLE r (x INT NOT NULL);",
+            "INSERT INTO r VALUES (1), (2), (2), (3), (3);",
+            "CREATE TABLE s (y INT NOT NULL);",
+            "INSERT INTO s VALUES (2), (4);",
+        ]
+        self.assertEqual(run_db(ddl_nn, q_except), [(1,), (3,)])
+        self.assertEqual(run_db(ddl_nn, q_not_exists), [(1,), (3,)])
+        self.assertEqual(run_db(ddl_nn, q_intersect), [(2,)])
+        self.assertEqual(run_db(ddl_nn, q_exists), [(2,)])
+
 
 if __name__ == "__main__":
     unittest.main()
