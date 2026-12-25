@@ -120,3 +120,52 @@ class TestRule1PrefixNot(unittest.TestCase):
         reference = 'SELECT x FROM l WHERE x NOT IN (SELECT y FROM r) OR x NOT IN (SELECT z FROM r)'
         self.assert_same_finding(reference, 'SELECT x FROM l WHERE NOT x IN (SELECT y FROM r) '
                                  'OR NOT (x IN (SELECT z FROM r))')
+
+
+class TestRule1NotInAndIsNotNullGuard(unittest.TestCase):
+    """NOT (x IN (...) AND x IS NOT NULL): Django's exclude(x__in=...) on a nullable column."""
+
+    def setUp(self) -> None:
+        self.conn = load_db([
+            'CREATE TABLE l (x INT NOT NULL);',
+            'INSERT INTO l VALUES (1), (2), (3);',
+            'CREATE TABLE nullable_l (x INT);',
+            'INSERT INTO nullable_l VALUES (1), (2), (3), (NULL);',
+            'CREATE TABLE r (y INT, z INT NOT NULL);',
+            'INSERT INTO r VALUES (2, 2), (NULL, 2);',
+        ])
+        self.addCleanup(self.conn.close)
+
+    def test_guarded_form_blocks_when_inner_column_can_be_null(self) -> None:
+        query = 'SELECT x FROM l WHERE NOT (x IN (SELECT y FROM r) AND x IS NOT NULL)'
+        findings = scan_sql_text(self.conn, query, rules='rule01')
+        self.assertEqual(len(findings), 1)
+        self.assertFalse(findings[0].allowed)
+        decision = allow_not_in_to_not_exists(self.conn, 'l', 'x', 'r', 'y', query=query, outer_guarded=True)
+        self.assertFalse(decision.allowed)
+
+    def test_guarded_form_is_allowed_when_inner_column_is_not_null(self) -> None:
+        for table in ('l', 'nullable_l'):
+            with self.subTest(table=table):
+                query = f'SELECT x FROM {table} WHERE NOT (x IN (SELECT z FROM r) AND x IS NOT NULL) ORDER BY x'
+                findings = scan_sql_text(self.conn, query, rules='rule01')
+                self.assertEqual(len(findings), 1)
+                self.assertTrue(findings[0].allowed, findings[0].reason)
+                decision = allow_not_in_to_not_exists(
+                    self.conn, table, 'x', 'r', 'z', query=query, outer_guarded=True
+                )
+                self.assertTrue(decision.allowed, decision.reason)
+                alternative = f'SELECT x FROM {table} WHERE NOT EXISTS (SELECT 1 FROM r WHERE z = x) ORDER BY x'
+                self.assertEqual(fetch_rows(self.conn, query), fetch_rows(self.conn, alternative))
+
+    def test_other_conditions_after_and_stay_unchecked(self) -> None:
+        for pred in (
+            'NOT (x IN (SELECT y FROM r) AND x = 2)',
+            'NOT (x IN (SELECT y FROM r) AND x IS NOT NULL AND x > 0)',
+            'NOT (x IN (SELECT y FROM r) AND y IS NOT NULL)',
+            'NOT (x IN (SELECT y FROM r) OR x IS NOT NULL)',
+        ):
+            with self.subTest(pred=pred):
+                self.assertEqual(
+                    scan_sql_text(self.conn, f'SELECT x FROM l WHERE {pred}', rules='rule01'), []
+                )

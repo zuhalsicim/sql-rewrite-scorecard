@@ -93,7 +93,9 @@ def extract_lhs_column_ref(tokens: list[Token], not_pos: int) -> ColumnRef | Non
 
 
 # A prefix NOT has lower precedence than IN and comparisons. Only recognize an
-# entire membership predicate; e.g. NOT (x IN (...) AND y) is not this shape.
+# entire membership predicate; e.g. NOT (x IN (...) AND y) is not this shape. The
+# exception is y = x IS NOT NULL, which Django writes for exclude(x__in=...) on a
+# nullable column; see _is_not_null_guard.
 _PREFIX_END_WORDS = FROM_STOP_KEYWORDS | JOIN_START_KEYWORDS | frozenset({
     "AND", "OR", "FROM", "AS", "WHEN", "THEN", "ELSE", "END", "FETCH", "OFFSET", "FOR",
 })
@@ -127,18 +129,29 @@ def _implicit_select_alias(tokens: list[Token], not_pos: int, end: int) -> bool:
     return False
 
 
-def match_not_in(tokens: list[Token], idx: int) -> tuple[ColumnRef | None, int, int, int] | None:
-    """Return (LHS, RHS open, RHS close, next index) for a negated membership site.
+def _ref_key(ref: ColumnRef) -> tuple[str | None, str]:
+    qual, col = ref
+    return (qual.lower() if qual is not None else None, col.lower())
 
-    Preserve infix NOT IN's existing unresolved-expression handling. For prefix
-    NOT, recognize a bare (possibly qualified or parenthesized) column followed
-    by IN, optionally wrapped as a whole predicate. No SQL tokens are rewritten.
-    """
+
+def _is_not_null_guard(tokens: list[Token], start: int, end: int, lhs_ref: ColumnRef) -> bool:
+    """Return True if tokens[start:end] is exactly AND <lhs> IS NOT NULL naming the same column."""
+    if end - start < 4 or not is_word(tokens, start, "AND"):
+        return False
+    if not (is_word(tokens, end - 3, "IS") and is_word(tokens, end - 2, "NOT") and is_word(tokens, end - 1, "NULL")):
+        return False
+    guard_ref = parse_bare_column_ref(tokens[start + 1 : end - 3])
+    return guard_ref is not None and _ref_key(guard_ref) == _ref_key(lhs_ref)
+
+
+def _match_not_in(
+    tokens: list[Token], idx: int
+) -> tuple[ColumnRef | None, int, int, int, bool] | None:
     if not is_word(tokens, idx, "NOT"):
         return None
     if is_word(tokens, idx + 1, "IN") and is_punct(tokens, idx + 2, "("):
         close = find_matching_paren(tokens, idx + 2)
-        return extract_lhs_column_ref(tokens, idx), idx + 2, close, close + 1
+        return extract_lhs_column_ref(tokens, idx), idx + 2, close, close + 1, False
     if not _is_lhs_boundary(tokens, idx - 1):
         return None
 
@@ -162,6 +175,12 @@ def match_not_in(tokens: list[Token], idx: int) -> tuple[ColumnRef | None, int, 
     rhs_open = lhs_end + 1
     rhs_close = find_matching_paren(tokens, rhs_open)
     next_idx = rhs_close + 1
+    guarded = False
+    # The guard must close the innermost wrapper. Without a wrapper, NOT binds to
+    # IN first, so NOT x IN (...) AND x IS NOT NULL is a different predicate.
+    if wrappers and _is_not_null_guard(tokens, next_idx, wrappers[-1], lhs_ref):
+        guarded = True
+        next_idx = wrappers[-1]
     for close in reversed(wrappers):
         if next_idx != close:
             return None
@@ -172,7 +191,29 @@ def match_not_in(tokens: list[Token], idx: int) -> tuple[ColumnRef | None, int, 
         or _implicit_select_alias(tokens, idx, next_idx)
     ):
         return None
-    return lhs_ref, rhs_open, rhs_close, next_idx
+    return lhs_ref, rhs_open, rhs_close, next_idx, guarded
+
+
+def match_not_in(tokens: list[Token], idx: int) -> tuple[ColumnRef | None, int, int, int] | None:
+    """Return (LHS, RHS open, RHS close, next index) for a negated membership site.
+
+    Preserve infix NOT IN's existing unresolved-expression handling. For prefix
+    NOT, recognize a bare (possibly qualified or parenthesized) column followed
+    by IN, optionally wrapped as a whole predicate, or as NOT (x IN (...) AND
+    x IS NOT NULL). No SQL tokens are rewritten.
+    """
+    match = _match_not_in(tokens, idx)
+    return None if match is None else match[:4]
+
+
+def not_in_lhs_guarded(tokens: list[Token], idx: int) -> bool:
+    """Return True for NOT (x IN (...) AND x IS NOT NULL) at idx.
+
+    A NULL x makes that predicate true, as NOT EXISTS does, so only the subquery
+    column decides whether the rewrite is sound.
+    """
+    match = _match_not_in(tokens, idx)
+    return match is not None and match[4]
 
 
 def split_compound_branches(tokens: list[Token]) -> list[list[Token]]:
@@ -333,6 +374,7 @@ def collect_not_in_sites_with(
                             lhs_ref=lhs_ref,
                             inner_branches=tuple(inner_branches),
                             enclosing=enclosing,
+                            lhs_guarded=not_in_lhs_guarded(branch_unwrapped, idx),
                         )
                     )
                     sites.extend(collect(sub_tokens, ctes, enclosing=(node, *enclosing)))

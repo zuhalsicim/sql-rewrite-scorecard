@@ -172,3 +172,5 @@ class NotInSite:
     inner_branches: tuple[tuple[JoinNode, ColumnRef | None], ...]
     # The queries around this one, innermost first.
     enclosing: tuple[JoinNode, ...] = ()
+    # NOT (x IN (...) AND x IS NOT NULL): a NULL x keeps the row either way.
+    lhs_guarded: bool = False
