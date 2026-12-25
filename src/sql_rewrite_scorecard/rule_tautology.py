@@ -172,7 +172,7 @@ def check_rule04_expr(
                 collation_issue = _rule04_swapped_collation_reason(conn, left_cls, right_cls)
             if block_reasons:
                 allowed = False
-                theorem = "rule04_unsound_nullable"
+                theorem = "rule04_unsound_nullable" if family == "eq_neq" else ""
                 reason = (
                     f"Blocked: {'; '.join(block_reasons)}; {expr_desc} evaluates to UNKNOWN on NULL instead of TRUE."
                 )
@@ -182,7 +182,7 @@ def check_rule04_expr(
                 reason = f"Blocked: {collation_issue}; swapped comparisons may use different collation precedence."
             else:
                 allowed = True
-                theorem = "rule04_sound_not_null"
+                theorem = "rule04_sound_not_null" if family == "eq_neq" else ""
                 reason = (
                     f"Allowed: operands in {expr_desc} are NOT NULL and not null-extended "
                     "by an outer join; the tautology holds."

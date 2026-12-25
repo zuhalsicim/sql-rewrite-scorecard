@@ -111,9 +111,9 @@ class TestRewriteRules(unittest.TestCase):
                 self.assertEqual(len(res), 1, sql)
                 self.assertTrue(res[0].allowed, sql)
                 self.assertEqual(res[0].rule, "rule04", sql)
-                self.assertEqual(res[0].lean_theorem, "rule04_sound_not_null", sql)
+                self.assertEqual(res[0].lean_theorem, "", sql)
 
-            # Blocked on nullable column (replace m.y with your nullable column name if different)
+            # Blocked on nullable column
             for sql in (
                 "SELECT m.note FROM m WHERE m.note > 'a' OR m.note <= 'a'",
                 "SELECT m.note FROM m WHERE m.note < 'a' OR m.note >= 'a'",
@@ -122,7 +122,7 @@ class TestRewriteRules(unittest.TestCase):
                 self.assertEqual(len(res), 1, sql)
                 self.assertFalse(res[0].allowed, sql)
                 self.assertEqual(res[0].rule, "rule04", sql)
-                self.assertEqual(res[0].lean_theorem, "rule04_unsound_nullable", sql)
+                self.assertEqual(res[0].lean_theorem, "", sql)
 
             # Normal filters with different values must NOT be reported
             for sql in (
