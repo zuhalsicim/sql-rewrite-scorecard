@@ -12,6 +12,7 @@ from functools import partial
 from sql_rewrite_scorecard.models import ColumnRef, JoinNode, NotInSite, QueryAnalysis, Token
 from sql_rewrite_scorecard.tokens import (
     FROM_STOP_KEYWORDS,
+    JOIN_START_KEYWORDS,
     LHS_BOUNDARY_WORDS,
     LITERAL_KEYWORDS,
     NON_ALIAS_KEYWORDS,
@@ -89,6 +90,89 @@ def extract_lhs_column_ref(tokens: list[Token], not_pos: int) -> ColumnRef | Non
     if not _is_lhs_boundary(tokens, start - 1):
         return None
     return parse_bare_column_ref(tokens[start : end + 1])
+
+
+# A prefix NOT has lower precedence than IN and comparisons. Only recognize an
+# entire membership predicate; e.g. NOT (x IN (...) AND y) is not this shape.
+_PREFIX_END_WORDS = FROM_STOP_KEYWORDS | JOIN_START_KEYWORDS | frozenset({
+    "AND", "OR", "FROM", "AS", "WHEN", "THEN", "ELSE", "END", "FETCH", "OFFSET", "FOR",
+})
+
+
+def _implicit_select_alias(tokens: list[Token], not_pos: int, end: int) -> bool:
+    # An unadorned SELECT alias can follow a complete predicate. Only accept it
+    # before FROM or the next projection, not as a general trailing expression.
+    if tokens[end][0] not in ("WORD", "IDENT") or not (
+        is_word(tokens, end + 1, "FROM") or is_punct(tokens, end + 1, ",")
+    ):
+        return False
+    if is_word(
+        tokens, end, "IS", "ISNULL", "NOTNULL", "BETWEEN", "COLLATE", "IN", "NOT",
+        "LIKE", "GLOB", "REGEXP", "MATCH", "ESCAPE",
+    ):
+        return False
+    depth = 0
+    for pos in range(not_pos - 1, -1, -1):
+        if is_punct(tokens, pos, ")"):
+            depth += 1
+        elif is_punct(tokens, pos, "("):
+            if depth == 0:
+                return False
+            depth -= 1
+        elif depth == 0:
+            if is_word(tokens, pos, "SELECT"):
+                return True
+            if is_word(tokens, pos, "FROM", *FROM_STOP_KEYWORDS):
+                return False
+    return False
+
+
+def match_not_in(tokens: list[Token], idx: int) -> tuple[ColumnRef | None, int, int, int] | None:
+    """Return (LHS, RHS open, RHS close, next index) for a negated membership site.
+
+    Preserve infix NOT IN's existing unresolved-expression handling. For prefix
+    NOT, recognize a bare (possibly qualified or parenthesized) column followed
+    by IN, optionally wrapped as a whole predicate. No SQL tokens are rewritten.
+    """
+    if not is_word(tokens, idx, "NOT"):
+        return None
+    if is_word(tokens, idx + 1, "IN") and is_punct(tokens, idx + 2, "("):
+        close = find_matching_paren(tokens, idx + 2)
+        return extract_lhs_column_ref(tokens, idx), idx + 2, close, close + 1
+    if not _is_lhs_boundary(tokens, idx - 1):
+        return None
+
+    start = idx + 1
+    wrappers: list[int] = []
+    while is_punct(tokens, start, "("):
+        close = find_matching_paren(tokens, start)
+        if is_word(tokens, close + 1, "IN"):
+            lhs_end = close + 1
+            break
+        wrappers.append(close)
+        start += 1
+    else:
+        lhs_end = start + 1
+        while is_punct(tokens, lhs_end, ".") and lhs_end + 1 < len(tokens):
+            lhs_end += 2
+
+    lhs_ref = parse_bare_column_ref(tokens[start:lhs_end])
+    if lhs_ref is None or not is_word(tokens, lhs_end, "IN") or not is_punct(tokens, lhs_end + 1, "("):
+        return None
+    rhs_open = lhs_end + 1
+    rhs_close = find_matching_paren(tokens, rhs_open)
+    next_idx = rhs_close + 1
+    for close in reversed(wrappers):
+        if next_idx != close:
+            return None
+        next_idx += 1
+    if next_idx < len(tokens) and not (
+        tokens[next_idx] in (("PUNCT", ")"), ("PUNCT", ","), ("PUNCT", ";"))
+        or is_word(tokens, next_idx, *_PREFIX_END_WORDS)
+        or _implicit_select_alias(tokens, idx, next_idx)
+    ):
+        return None
+    return lhs_ref, rhs_open, rhs_close, next_idx
 
 
 def split_compound_branches(tokens: list[Token]) -> list[list[Token]]:
@@ -232,16 +316,11 @@ def collect_not_in_sites_with(
         end = len(branch_unwrapped)
         while idx < end:
             node = before_grouping if runs_before_grouping(branch_unwrapped, idx) else after_grouping
-            if (
-                idx + 2 < end
-                and is_word(branch_unwrapped, idx, "NOT")
-                and is_word(branch_unwrapped, idx + 1, "IN")
-                and is_punct(branch_unwrapped, idx + 2, "(")
-            ):
-                close_idx = find_matching_paren(branch_unwrapped, idx + 2)
-                sub_tokens = branch_unwrapped[idx + 3 : close_idx]
+            match = match_not_in(branch_unwrapped, idx)
+            if match is not None:
+                lhs_ref, rhs_open, rhs_close, next_idx = match
+                sub_tokens = branch_unwrapped[rhs_open + 1 : rhs_close]
                 if is_subquery_tokens(sub_tokens):
-                    lhs_ref = extract_lhs_column_ref(branch_unwrapped, idx)
                     inner_branches = extract_subquery_branches_with(
                         sub_tokens,
                         ctes,
@@ -257,7 +336,7 @@ def collect_not_in_sites_with(
                         )
                     )
                     sites.extend(collect(sub_tokens, ctes, enclosing=(node, *enclosing)))
-                    idx = close_idx + 1
+                    idx = next_idx
                     continue
             if is_punct(branch_unwrapped, idx, "("):
                 close_idx = find_matching_paren(branch_unwrapped, idx)
@@ -278,7 +357,11 @@ def format_ref(ref: ColumnRef | None) -> str:
 
 
 def has_not_in_tokens(tokens: list[Token]) -> bool:
-    for idx in range(len(tokens) - 2):
-        if is_word(tokens, idx, "NOT") and is_word(tokens, idx + 1, "IN") and is_punct(tokens, idx + 2, "("):
-            return True
-    return False
+    if not any(is_word(tokens, idx, "IN") and is_punct(tokens, idx + 1, "(") for idx in range(len(tokens))):
+        return False
+    try:
+        return any(match_not_in(tokens, idx) is not None for idx in range(len(tokens)))
+    except ValueError:
+        # The scanner reports malformed negated membership rather than letting
+        # the fast precheck raise outside its parse-error handling.
+        return True

@@ -14,6 +14,7 @@ from sql_rewrite_scorecard.subquery_sites import (
     format_ref,
     has_not_in_tokens,
     has_total_row,
+    match_not_in,
     parse_bare_column_ref,
     split_compound_branches,
 )
@@ -97,18 +98,14 @@ def _collect_not_in_subqueries(
 ) -> None:
     pos = start
     while pos < end:
-        if (
-            pos + 2 < end
-            and is_word(tokens, pos, "NOT")
-            and is_word(tokens, pos + 1, "IN")
-            and is_punct(tokens, pos + 2, "(")
-        ):
-            close_idx = find_matching_paren(tokens, pos + 2)
-            sub_tokens = tokens[pos + 3 : close_idx]
-            if is_subquery_tokens(sub_tokens):
+        match = match_not_in(tokens, pos)
+        if match is not None:
+            _, rhs_open, rhs_close, next_idx = match
+            sub_tokens = tokens[rhs_open + 1 : rhs_close]
+            if next_idx <= end and is_subquery_tokens(sub_tokens):
                 sub_analysis = analyze_query_tokens(sub_tokens, ctes)
                 not_in_subqueries.append(sub_analysis.outer)
-                pos = close_idx + 1
+                pos = next_idx
                 continue
         pos += 1
 
@@ -280,18 +277,14 @@ def analyze_query_tokens(
             continue
         if depth == 0:
             expect_compound_branch = False
-        if (
-            pos + 2 < end
-            and is_word(tokens, pos, "NOT")
-            and is_word(tokens, pos + 1, "IN")
-            and is_punct(tokens, pos + 2, "(")
-        ):
-            close_idx = find_matching_paren(tokens, pos + 2)
-            sub_tokens = tokens[pos + 3 : close_idx]
+        match = match_not_in(tokens, pos)
+        if match is not None:
+            _, rhs_open, rhs_close, next_idx = match
+            sub_tokens = tokens[rhs_open + 1 : rhs_close]
             if is_subquery_tokens(sub_tokens):
                 sub_analysis = analyze_query_tokens(sub_tokens, ctes)
                 not_in_subqueries.append(sub_analysis.outer)
-                pos = close_idx + 1
+                pos = next_idx
                 continue
         if is_punct(tokens, pos, "("):
             depth += 1
