@@ -1,34 +1,64 @@
 # Contributing
 
-Contributions that add machine-checked SQL rewrite rules, tighten parser or collation edge cases, or expand empirical engine audits are welcome.
+You do not need to know Lean to help. A wrong answer with a small example, a test, or support for another database is as useful as a proof.
 
-## Local Setup
+## Start in five minutes
 
-1. **Lean 4 proofs:** Install `elan` (`leanprover/lean4:v4.36.0` as pinned in `lean-toolchain`) and run:
-   ```sh
-   lake build
-   lake env lean SqlScorecard/AxiomsCheck.lean
-   ```
-   Every theorem must compile with zero `sorry` and zero `Classical.choice`.
+You need Python 3.11 or newer and nothing else:
 
-2. **Python schema gate and tests:** Requires Python 3.11 or newer. The core schema gate and oracle test suite use only the Python standard library:
-   ```sh
-   pip install -e ".[dev]"
-   python -m unittest discover -s tests -v
-   python examples/quickstart.py
-   python scripts/check_spdx.py
-   ```
+```sh
+git clone https://github.com/<you>/sql-rewrite-scorecard.git
+cd sql-rewrite-scorecard
+python -m unittest discover -s tests
+python examples/quickstart.py
+```
 
-3. **Static checks and workflow hygiene:**
-   ```sh
-   ruff check .
-   vulture
-   pylint --disable=all --enable=duplicate-code --fail-on=R0801 --min-similarity-lines=8 src/sql_rewrite_scorecard optimizer_audit.py schema_gate.py
-   ```
+On some systems the command is `python3`.
 
-## Standards
+## Pick something
 
-- Keep every Python module and test file under 450 lines with single, clear responsibilities.
-- Include the two-line `Apache-2.0` SPDX header at the top of every `.py`, `.lean`, and `.sql` file, verified by `python scripts/check_spdx.py`.
-- Fail closed in the schema gate whenever an expression, derived projection, or outer-join scope cannot be verified as non-nullable against the loaded DDL catalog.
-- Use LF (`\n`) line endings across all files.
+| If you know | You can |
+| :--- | :--- |
+| SQL | Report a query the gate judges wrong, or propose a rule with two queries and the rows that differ |
+| Python and SQL | Add the test for a rule, or teach the gate a query shape it misses |
+| Another database | Run the examples there, or read its schema files ([`postgres_ddl.py`](src/sql_rewrite_scorecard/postgres_ddl.py) does it for PostgreSQL) |
+| Lean 4 | Prove the counterexample and the condition of a rule |
+
+[Good first issues](https://github.com/zuhalsicim/sql-rewrite-scorecard/labels/good%20first%20issue) are split into steps, and each step can be its own pull request. Say in the issue which step you take, so that two people do not do the same one. Questions are welcome there too.
+
+## A new rule, step by step
+
+1. **Test.** Add both queries to [`tests/test_sqlite_oracle.py`](tests/test_sqlite_oracle.py): one table with `NULL` where the rows differ, one where the rewrite is safe. This step is complete on its own.
+2. **Proof.** Add the counterexample and the condition to [`SqlScorecard/Rules.lean`](SqlScorecard/Rules.lean).
+3. **Check.** Let the gate find the pattern.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) names the files for steps 2 and 3.
+
+## Before you open the pull request
+
+```sh
+pip install -e ".[dev]"
+python -m unittest discover -s tests
+python scripts/check_spdx.py
+ruff check .
+vulture
+```
+
+For Lean changes, install [elan](https://github.com/leanprover/elan) and run:
+
+```sh
+lake build
+lake env lean SqlScorecard/AxiomsCheck.lean
+```
+
+CI runs all of this again. If something fails and you do not see why, open the pull request anyway and ask.
+
+## What a change has to keep
+
+- When the gate cannot prove that a value is never `NULL`, it blocks. A false alarm is annoying, a wrong "allowed" breaks what the tool promises.
+- Proofs have no `sorry` and no `Classical.choice`.
+- The package itself uses only the Python standard library.
+- Every `.py`, `.lean` and `.sql` file starts with the two-line Apache-2.0 header. Python files stay under 450 lines.
+- Line endings are LF.
+
+Everyone here follows the [Code of Conduct](CODE_OF_CONDUCT.md).

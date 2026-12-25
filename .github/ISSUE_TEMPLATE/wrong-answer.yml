@@ -1,0 +1,31 @@
+name: Wrong answer
+description: The gate allows a query that changes rows, blocks a safe one, or stops with an error.
+labels: [bug]
+body:
+  - type: textarea
+    id: schema
+    attributes:
+      label: Schema
+      description: The smallest CREATE TABLE statements that still show it. Please change private names.
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: query
+    attributes:
+      label: Query
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What the gate says, and what is right
+      description: If you know rows that prove it, add them.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and dialect
+      placeholder: 1.3.1, PostgreSQL 19

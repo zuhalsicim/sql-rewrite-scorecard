@@ -1,0 +1,23 @@
+name: New rewrite rule
+description: Two queries that look the same and give other rows when a value is NULL.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: queries
+    attributes:
+      label: The two queries
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: rows
+    attributes:
+      label: Rows that show the difference
+      description: A small table and the result of both queries. Name the engine you ran.
+    validations:
+      required: true
+  - type: textarea
+    id: condition
+    attributes:
+      label: When is the rewrite safe?
+      description: For example when the column is NOT NULL. Leave it empty if you do not know.
