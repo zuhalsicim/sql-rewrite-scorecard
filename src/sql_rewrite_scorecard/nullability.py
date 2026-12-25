@@ -11,6 +11,7 @@ from pathlib import Path
 
 from sql_rewrite_scorecard.ast_visitors import format_ref, parse_bare_column_ref
 from sql_rewrite_scorecard.models import ColumnNullability, ColumnRef, JoinNode, SourceRef, Token
+from sql_rewrite_scorecard.postgres_ddl import load_postgres_schema
 from sql_rewrite_scorecard.tokens import (
     format_tokens,
     is_null_literal,
@@ -21,6 +22,7 @@ from sql_rewrite_scorecard.tokens import (
 
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 COLL_ENC_RE = re.compile(r"-(?:8|16le|16be)$", re.IGNORECASE)
+SCHEMA_DIALECTS = ("sqlite", "postgres")
 FORBIDDEN_SCHEMA_ACTIONS = frozenset(
     {
         sqlite3.SQLITE_ATTACH,
@@ -70,11 +72,21 @@ def _schema_authorizer(
     return sqlite3.SQLITE_OK
 
 
-def load_schema_connection(schema_path: Path) -> sqlite3.Connection:
+def load_schema_connection(schema_path: Path, dialect: str = "sqlite") -> sqlite3.Connection:
     """Load SQL DDL statements from a file into an isolated in-memory SQLite database."""
+    if dialect not in SCHEMA_DIALECTS:
+        raise ValueError(f"Unknown dialect {dialect!r}; use one of: {', '.join(SCHEMA_DIALECTS)}.")
     if not schema_path.is_file():
         raise ValueError(f"Schema file not found: {schema_path}")
-    schema_sql = schema_path.read_text(encoding="utf-8")
+    schema_sql = schema_path.read_text(encoding="utf-8-sig")
+    if dialect == "postgres":
+        conn = sqlite3.connect(":memory:")
+        try:
+            load_postgres_schema(conn, schema_sql)
+        except (sqlite3.Error, ValueError) as exc:
+            conn.close()
+            raise ValueError(f"Failed to read PostgreSQL schema {schema_path}: {exc}") from exc
+        return conn
     statements = split_sql_statements(schema_sql)
     conn = sqlite3.connect(":memory:")
     conn.set_authorizer(_schema_authorizer)
@@ -83,7 +95,10 @@ def load_schema_connection(schema_path: Path) -> sqlite3.Connection:
             try:
                 conn.execute(stmt)
             except sqlite3.Error as exc:
-                raise ValueError(f"Failed to load schema statement in {schema_path} at line {line}: {exc}") from exc
+                raise ValueError(
+                    f"Failed to load schema statement in {schema_path} at line {line}: {exc}. "
+                    "The schema is read as SQLite; for a PostgreSQL schema choose the dialect postgres."
+                ) from exc
     except (sqlite3.Error, ValueError):
         conn.close()
         raise

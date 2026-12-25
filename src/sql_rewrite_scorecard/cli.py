@@ -14,7 +14,7 @@ from pathlib import Path
 
 from sql_rewrite_scorecard.gate import scan_sql_path, scan_sql_text
 from sql_rewrite_scorecard.models import SUPPORTED_RULES, ScanReport, parse_rules
-from sql_rewrite_scorecard.nullability import load_schema_connection
+from sql_rewrite_scorecard.nullability import SCHEMA_DIALECTS, load_schema_connection
 
 
 def _escape_md_cell(text: str) -> str:
@@ -86,6 +86,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Path to SQL DDL schema file.",
     )
+    parser.add_argument(
+        "--dialect",
+        choices=SCHEMA_DIALECTS,
+        default="sqlite",
+        help="How to read the schema file; 'postgres' takes the output of pg_dump --schema-only (default: sqlite).",
+    )
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument(
         "--query",
@@ -95,7 +101,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     target.add_argument(
         "--sql-file",
         type=Path,
-        help="Path to a .sql file or directory of .sql files to scan.",
+        nargs="+",
+        help="Paths to .sql files or directories of .sql files to scan.",
     )
     parser.add_argument(
         "--rules",
@@ -139,7 +146,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     try:
-        conn = load_schema_connection(args.schema)
+        conn = load_schema_connection(args.schema, args.dialect)
     except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
@@ -148,7 +155,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.query is not None:
             findings = scan_sql_text(conn, args.query, source="<inline>", rules=active_rules)
         else:
-            findings = scan_sql_path(conn, args.sql_file, rules=active_rules)
+            findings = [item for path in args.sql_file for item in scan_sql_path(conn, path, rules=active_rules)]
     except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2

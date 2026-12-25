@@ -1,0 +1,6 @@
+- id: sql-rewrite-gate
+  name: SQL rewrites that change rows when a column is NULL
+  description: Checks SQL files against your schema. Pass the schema in args and put --sql-file last.
+  entry: sql-rewrite-gate
+  language: python
+  types: [sql]

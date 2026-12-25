@@ -20,7 +20,7 @@ TOKEN_RE = re.compile(
     | (?P<BRACKET>\[[^\]]*\])
     | (?P<NUM>[0-9]+(?:\.[0-9]+)?)
     | (?P<OP><>|!=|<=|>=|=|<|>)
-    | (?P<WORD>[A-Za-z_][A-Za-z0-9_$]*)
+    | (?P<WORD>[^\W\d][\w$]*)
     | (?P<PUNCT>[(),;.])
     | (?P<OTHER>.)
     """,
@@ -124,21 +124,23 @@ def split_sql_statements(sql: str) -> list[tuple[int, str]]:
     statements: list[tuple[int, str]] = []
     stmt_start: int | None = None
     stmt_end = 0
+    line = 1
+    counted = 0  # line is the line number of this position
     for match in TOKEN_RE.finditer(sql):
         kind = match.lastgroup
         if kind in ("WS", "LCOMMENT", "BCOMMENT") or kind is None:
             continue
         if kind == "PUNCT" and match.group() == ";":
             if stmt_start is not None:
-                line = sql.count("\n", 0, stmt_start) + 1
                 statements.append((line, sql[stmt_start:stmt_end].strip()))
                 stmt_start = None
             continue
         if stmt_start is None:
             stmt_start = match.start()
+            line += sql.count("\n", counted, stmt_start)
+            counted = stmt_start
         stmt_end = match.end()
     if stmt_start is not None:
-        line = sql.count("\n", 0, stmt_start) + 1
         statements.append((line, sql[stmt_start:stmt_end].strip()))
     return statements
 

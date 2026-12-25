@@ -9,6 +9,10 @@ inputs:
   schema-file:
     description: "Path to the SQL DDL schema file declaring tables, columns, and NOT NULL constraints."
     required: true
+  dialect:
+    description: "How to read the schema file: sqlite, or postgres for the output of pg_dump --schema-only."
+    required: false
+    default: "sqlite"
   sql-file:
     description: "Path to a .sql file or directory of .sql files to check."
     required: false
@@ -51,6 +55,7 @@ runs:
       shell: bash
       env:
         SQL_GATE_SCHEMA_FILE: ${{ inputs.schema-file }}
+        SQL_GATE_DIALECT: ${{ inputs.dialect }}
         SQL_GATE_SQL_FILE: ${{ inputs.sql-file }}
         SQL_GATE_QUERY: ${{ inputs.query }}
         SQL_GATE_RULES: ${{ inputs.rules }}
@@ -59,6 +64,7 @@ runs:
         set -euo pipefail
         args=(
           --schema "$SQL_GATE_SCHEMA_FILE"
+          --dialect "$SQL_GATE_DIALECT"
           --rules "$SQL_GATE_RULES"
           --github-output
           --github-step-summary

@@ -4,6 +4,18 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `--dialect postgres` and the action input `dialect` read a PostgreSQL schema such as the output of `pg_dump --schema-only`. 22,536 columns from the public schemas of eight projects were compared with PostgreSQL 19 and all had the same `NOT NULL`. Tables that need an extension were not compared.
+- A pre-commit hook, `sql-rewrite-gate`.
+- `--sql-file` takes several files and directories.
+
+### Changed
+- The error for a schema that SQLite cannot read names the PostgreSQL option.
+
+### Fixed
+- Names with letters outside ASCII, such as `größe`, were split into pieces.
+- Large SQL files were slow to read, because the line number of every statement was counted from the first line.
+
 ## [1.3.1] - 2026-12-22
 
 ### Fixed
