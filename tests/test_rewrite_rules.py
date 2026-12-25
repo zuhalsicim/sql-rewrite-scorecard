@@ -97,6 +97,41 @@ class TestRewriteRules(unittest.TestCase):
             self.assertEqual(null_lit[0].lean_theorem, "rule04_unsound_nullable")
         finally:
             conn.close()
+    
+    def test_rule04_ordering_complement_pairs(self) -> None:
+        conn = multi_rule_schema_conn()
+        try:
+            # Sound on NOT NULL column m.x
+            for sql in (
+                "SELECT m.x FROM m WHERE m.x > 5 OR m.x <= 5",
+                "SELECT m.x FROM m WHERE m.x < 5 OR m.x >= 5",
+                "SELECT m.x FROM m WHERE m.x > 5 OR 5 >= m.x",
+            ):
+                res = scan_sql_text(conn, sql)
+                self.assertEqual(len(res), 1, sql)
+                self.assertTrue(res[0].allowed, sql)
+                self.assertEqual(res[0].rule, "rule04", sql)
+                self.assertEqual(res[0].lean_theorem, "rule04_sound_not_null", sql)
+
+            # Blocked on nullable column (replace m.y with your nullable column name if different)
+            for sql in (
+                "SELECT m.note FROM m WHERE m.note > 'a' OR m.note <= 'a'",
+                "SELECT m.note FROM m WHERE m.note < 'a' OR m.note >= 'a'",
+            ):
+                res = scan_sql_text(conn, sql)
+                self.assertEqual(len(res), 1, sql)
+                self.assertFalse(res[0].allowed, sql)
+                self.assertEqual(res[0].rule, "rule04", sql)
+                self.assertEqual(res[0].lean_theorem, "rule04_unsound_nullable", sql)
+
+            # Normal filters with different values must NOT be reported
+            for sql in (
+                "SELECT m.x FROM m WHERE m.x > 5 OR m.x <= 4",
+                "SELECT m.x FROM m WHERE m.x < 5 OR m.x >= 6",
+            ):
+                self.assertEqual(scan_sql_text(conn, sql), [], sql)
+        finally:
+            conn.close()
 
     def test_correlated_tautologies_change_rows_after_a_left_join(self) -> None:
         conn = multi_rule_schema_conn()

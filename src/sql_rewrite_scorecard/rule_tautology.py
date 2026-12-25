@@ -65,7 +65,7 @@ def check_rule04_expr(
     line: int,
     stmt_sql: str,
 ) -> list[QueryFinding]:
-    """Check Rule 4: WHERE x = c OR x <> c tautology elimination on nullable operands."""
+    """Check Rule 4: WHERE x = c OR x <> c (and > / <=, < / >=) tautology elimination on nullable operands."""
     unwrapped = unwrap_parens(expr_tokens)
     if not unwrapped:
         return []
@@ -78,53 +78,80 @@ def check_rule04_expr(
             list[Token],
             tuple[str, str, ColumnNullability | None],
             tuple[str, str, ColumnNullability | None],
+            tuple[tuple[str, str], tuple[str, str]],
         ]
         _PairKey = tuple[tuple[str, str], tuple[str, str]]
-        eq_by_pair: dict[_PairKey, list[_ClassifiedComp]] = {}
-        neq_by_pair: dict[_PairKey, list[_ClassifiedComp]] = {}
-        pair_order: list[_PairKey] = []
+        _FLIP_OP = {">": "<", "<": ">", "<=": ">=", ">=": "<="}
+        _COMPLEMENT_PAIR = {
+            "=": ("eq_neq", True),
+            "<>": ("eq_neq", False),
+            "!=": ("eq_neq", False),
+            ">": ("gt_le", True),
+            "<=": ("gt_le", False),
+            "<": ("lt_ge", True),
+            ">=": ("lt_ge", False),
+        }
+        buckets: dict[tuple[str, _PairKey], tuple[list[_ClassifiedComp], list[_ClassifiedComp]]] = {}
+        pair_order: list[tuple[str, _PairKey]] = []
         for part in or_parts:
             comp = parse_simple_comparison(part)
-            if comp is None or comp[1] not in ("=", "<>", "!="):
+            if comp is None or comp[1] not in _COMPLEMENT_PAIR:
                 continue
             lhs, op, rhs = comp
             k_a = classify_operand(lhs, conn, node, tables, columns)
             k_b = classify_operand(rhs, conn, node, tables, columns)
             key_a = (k_a[0], k_a[1])
             key_b = (k_b[0], k_b[1])
-            canon_pair = (key_a, key_b) if key_a <= key_b else (key_b, key_a)
-            entry: _ClassifiedComp = (lhs, op, rhs, k_a, k_b)
-            if op == "=":
-                if canon_pair not in eq_by_pair:
-                    eq_by_pair[canon_pair] = []
-                    if canon_pair in neq_by_pair:
-                        pair_order.append(canon_pair)
-                eq_by_pair[canon_pair].append(entry)
+            orig_order = (key_a, key_b)
+            if key_a <= key_b:
+                canon_pair = (key_a, key_b)
+                norm_op = op
+                entry: _ClassifiedComp = (lhs, op, rhs, k_a, k_b, orig_order)
             else:
-                if canon_pair not in neq_by_pair:
-                    neq_by_pair[canon_pair] = []
-                    if canon_pair in eq_by_pair:
-                        pair_order.append(canon_pair)
-                neq_by_pair[canon_pair].append(entry)
+                canon_pair = (key_b, key_a)
+                norm_op = _FLIP_OP.get(op, op)
+                entry = (rhs, norm_op, lhs, k_b, k_a, orig_order)
 
-        for canon_pair in pair_order:
-            eq_entries = eq_by_pair[canon_pair]
-            neq_entries = neq_by_pair[canon_pair]
-            lhs1, _, rhs1, k1_a, k1_b = eq_entries[0]
+            family, is_pos = _COMPLEMENT_PAIR[norm_op]
+            bucket_key = (family, canon_pair)
+            if bucket_key not in buckets:
+                buckets[bucket_key] = ([], [])
+            pos_list, neg_list = buckets[bucket_key]
+            if is_pos:
+                if not pos_list and neg_list:
+                    pair_order.append(bucket_key)
+                pos_list.append(entry)
+            else:
+                if not neg_list and pos_list:
+                    pair_order.append(bucket_key)
+                neg_list.append(entry)
+
+        _FAMILY_OPS = {
+            "eq_neq": ("=", "<>"),
+            "gt_le": (">", "<="),
+            "lt_ge": ("<", ">="),
+        }
+        for bucket_key in pair_order:
+            family, _ = bucket_key
+            eq_entries, neq_entries = buckets[bucket_key]
+            lhs1, _, rhs1, k1_a, k1_b, _ = eq_entries[0]
             if k1_a[0] == "LIT" and k1_b[0] == "LIT":
                 continue
             has_same_order = any(
-                (e_a[0], e_a[1]) == (n_a[0], n_a[1]) and (e_b[0], e_b[1]) == (n_b[0], n_b[1])
-                for _, _, _, e_a, e_b in eq_entries
-                for _, _, _, n_a, n_b in neq_entries
+                e_orig == n_orig
+                for _, _, _, _, _, e_orig in eq_entries
+                for _, _, _, _, _, n_orig in neq_entries
             )
             if k1_a[0] == "LIT" and k1_b[0] != "LIT":
                 left_toks, left_cls, right_toks, right_cls = rhs1, k1_b, lhs1, k1_a
+                pos_op = _FLIP_OP.get(_FAMILY_OPS[family][0], _FAMILY_OPS[family][0])
+                neg_op = _FLIP_OP.get(_FAMILY_OPS[family][1], _FAMILY_OPS[family][1])
             else:
                 left_toks, left_cls, right_toks, right_cls = lhs1, k1_a, rhs1, k1_b
+                pos_op, neg_op = _FAMILY_OPS[family]
             left_label = left_cls[2].label if left_cls[2] is not None else format_tokens(unwrap_parens(left_toks))
             right_label = right_cls[2].label if right_cls[2] is not None else format_tokens(unwrap_parens(right_toks))
-            expr_desc = f"{left_label} = {right_label} OR {left_label} <> {right_label}"
+            expr_desc = f"{left_label} {pos_op} {right_label} OR {left_label} {neg_op} {right_label}"
             block_reasons: list[str] = []
             for cls_kind, _, info in (left_cls, right_cls):
                 if cls_kind == "LIT":
