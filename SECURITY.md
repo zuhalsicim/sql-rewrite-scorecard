@@ -2,14 +2,14 @@
 
 ## Scope and Threat Model
 
-`sql-rewrite-scorecard` loads user-supplied SQL DDL files into an isolated in-memory SQLite connection (`:memory:`) guarded by a `sqlite3` authorizer (`src/sql_rewrite_scorecard/nullability.py`) that denies `SQLITE_ATTACH`, `SQLITE_DETACH`, and `SQLITE_PRAGMA` statements so schema loading cannot touch external files or mutate engine pragmas. Candidate SQL queries are tokenized and inspected statically without executing arbitrary DML against user databases.
+`sql-rewrite-scorecard` loads user-supplied SQL DDL files into an isolated in-memory SQLite connection (`:memory:`) guarded by a `sqlite3` authorizer (`src/sql_rewrite_scorecard/nullability.py`) that denies `SQLITE_ATTACH`, `SQLITE_DETACH`, and `SQLITE_PRAGMA` statements so schema loading cannot touch external files or mutate engine pragmas. A PostgreSQL schema is only read as text, and none of its statements is executed (`src/sql_rewrite_scorecard/postgres_ddl.py`). Candidate SQL queries are tokenized and inspected statically without executing arbitrary DML against user databases.
 
 ## Supported Versions
 
 | Version | Supported |
 | :--- | :--- |
-| `1.3.x` | Yes |
-| `< 1.3.0` | No |
+| `1.4.x` | Yes |
+| `< 1.4.0` | No |
 
 ## Reporting a Vulnerability
 

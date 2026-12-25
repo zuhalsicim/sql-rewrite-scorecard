@@ -6,7 +6,7 @@ here, seven are unsafe until the schema or the query meets a condition, two alwa
 in a `WHERE`.
 
 - **Proved.** Each of the ten is proved in Lean 4, the unsafe ones with a counterexample ([SCORECARD.md](SCORECARD.md)).
-- **Checked before merge.** A Python package without dependencies and a GitHub Action read your queries against your SQLite or PostgreSQL schema and block the unsafe ones.
+- **Checked before merge.** A Python package without dependencies, a pre-commit hook and a GitHub Action read your queries against your SQLite or PostgreSQL schema and block the unsafe ones.
 - **Tried on real engines.** Random queries on five SQL engines found wrong rows in Polars, sqlglot and DataFusion ([engines](engines/README.md)).
 - **Asked of 16 language models.** The strongest made no mistake. GPT-5.4 nano called 16 of 57 unsafe rewrites safe, and one model found an error in the answer key ([study](study/README.md)).
 
@@ -84,8 +84,22 @@ Run `python examples/quickstart.py` for a self-contained walkthrough across five
   uses: zuhalsicim/sql-rewrite-scorecard@v1
   with:
     schema-file: db/schema.sql
+    dialect: postgres
     sql-file: queries/
 ```
+
+### pre-commit
+
+```yaml
+- repo: https://github.com/zuhalsicim/sql-rewrite-scorecard
+  rev: v1.4.0
+  hooks:
+    - id: sql-rewrite-gate
+      files: ^queries/
+      args: [--schema, db/schema.sql, --dialect, postgres, --sql-file]
+```
+
+`--sql-file` comes last because pre-commit adds the changed files after it.
 
 ### Companion `v1.2.0` Verification Suites
 
@@ -129,6 +143,7 @@ Full 10-rule verdicts, counterexamples, and Lean theorem names are in [SCORECARD
 | Input | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `schema-file` | Yes | | Path to the SQL DDL file defining tables, columns, and `NOT NULL` constraints. |
+| `dialect` | No | `"sqlite"` | How to read the schema file: `sqlite`, or `postgres` for the output of `pg_dump --schema-only`. |
 | `sql-file` | No | `""` | Path to a `.sql` file or a directory of `.sql` files to scan. |
 | `query` | No | `""` | Inline SQL query string to scan instead of `sql-file`. |
 | `rules` | No | `"all"` | Comma-separated rule IDs (`rule01`, `rule02`, `rule04`, `rule05`, `rule07`, `rule10`) or `"all"`. |
