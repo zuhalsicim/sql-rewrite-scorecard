@@ -54,13 +54,15 @@ Missing a rule or a database? [These tasks](https://github.com/zuhalsicim/sql-re
 
 ### With Django
 
-[`examples/django_queries.py`](examples/django_queries.py) runs sample Django ORM queries (including `Customer.objects.exclude(id__in=Order.objects.values("customer"))`), exports the SQLite schema without `sqlite_sequence`, and saves `connection.queries` to a folder:
+[`examples/django_queries.py`](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/examples/django_queries.py) runs sample Django ORM queries, exports the SQLite schema without `sqlite_sequence`, and saves `connection.queries` to a folder:
 
 ```sh
 pip install django
 python examples/django_queries.py --out django_out
 python schema_gate.py --schema django_out/schema.sql --sql-file django_out/queries.sql
 ```
+
+All three queries are blocked: `exclude(id__in=Order.objects.values("customer"))` and `exclude(id__in=Order.objects.filter(customer__isnull=False).values("customer"))` are blocked by `rule01` because `customer_id` is nullable in the DDL (the gate does not read `IS NOT NULL` filters yet), and `aggregate(Count("coupon_code"))` is blocked by `rule02` because `coupon_code` is nullable.
 
 ## What You Can Use It For
 
