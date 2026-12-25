@@ -4,9 +4,15 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-25
+
 ### Added
+- `pip install sql-rewrite-scorecard` installs the gate from PyPI.
 - A page that runs the gate in the browser, <https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/>. The schema and the queries stay in the tab.
 - Each release carries the built package, so it can be installed without Git.
+- Rule 4 also reads `x > 5 OR x <= 5` and `x < 5 OR x >= 5`, contributed by SanishDalvi (#46).
+- Rule 7 also warns about a nullable column in a `NOT IN` list, contributed by jeremyjpj0916 (#51).
+- Rule 10 also reads `y >= y` and `y <= y`, contributed by aaqilmohamedkt (#44).
 
 ### Fixed
 - The gate allowed a rewrite on `orders.id` when `orders` was a CTE or derived table with the name of a real table whose `id` is `NOT NULL`. It read the real table's `NOT NULL`, although the column could hold `NULL`. The gate now blocks these.
