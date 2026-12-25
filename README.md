@@ -162,6 +162,24 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the subsystem diagram and extension g
 - **What is formalized:** [SqlScorecard/ThreeValued.lean](SqlScorecard/ThreeValued.lean), [SqlScorecard/Rules.lean](SqlScorecard/Rules.lean), and [SqlScorecard/AxiomsCheck.lean](SqlScorecard/AxiomsCheck.lean) model Kleene strong three-valued logic, nullable integer relations, `IN`/`NOT IN`/`NOT EXISTS`, `COUNT`, `COALESCE`, and `LEFT OUTER JOIN` in pure constructive Lean 4.36.0.
 - **Schema gate boundaries:** `sql_rewrite_scorecard` loads SQLite DDL into an authorizer-sandboxed `:memory:` catalog. With `--dialect postgres` it reads the tables of a PostgreSQL schema instead and executes none of its statements. It does not know the search path, so a table name that exists in two schemas is blocked. When a query projects through an opaque derived table, CTE expression, or arithmetic expression whose non-nullability cannot be proved from base `NOT NULL` constraints, the gate fails closed and blocks the rewrite.
 
+## Running the Gate on a dbt Project
+
+These commands worked on Windows with dbt-core 1.12.8 and dbt-duckdb 1.12.0, using the `jaffle_shop_duckdb` example project.
+
+```sh
+dbt deps
+dbt build --profiles-dir .
+dbt compile --profiles-dir .
+```
+
+After `dbt compile`, the SQL that dbt wrote is in `target/compiled/`. Export the table definitions from the built DuckDB file to a schema file, then scan the compiled models:
+
+```sh
+sql-rewrite-gate --schema schema.sql --sql-file target/compiled/
+```
+
+The schema file must contain the `CREATE TABLE` statements for the tables behind `ref()`. A hand-written schema can give different results from the real one, so export it from the database when you can.
+
 ## Build and Verify Locally
 
 ```sh
