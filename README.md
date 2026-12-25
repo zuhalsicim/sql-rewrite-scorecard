@@ -52,6 +52,16 @@ Leave out `--dialect postgres` when the schema is written for SQLite. The Postgr
 
 Missing a rule or a database? [These tasks](https://github.com/zuhalsicim/sql-rewrite-scorecard/labels/good%20first%20issue) are small and need no Lean to start. [CONTRIBUTING.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/CONTRIBUTING.md) shows the first steps.
 
+### With Django
+
+[`examples/django_queries.py`](examples/django_queries.py) runs sample Django ORM queries (including `Customer.objects.exclude(id__in=Order.objects.values("customer"))`), exports the SQLite schema without `sqlite_sequence`, and saves `connection.queries` to a folder:
+
+```sh
+pip install django
+python examples/django_queries.py --out django_out
+python schema_gate.py --schema django_out/schema.sql --sql-file django_out/queries.sql
+```
+
 ## What You Can Use It For
 
 - **CI gates on hand-written and ORM-emitted SQL:** Block pull requests where `NOT IN (SELECT ...)`, `COUNT(col)`, or tautology predicates target nullable or outer-join null-extended columns, even when base DDL columns declare `NOT NULL`.
