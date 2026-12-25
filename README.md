@@ -135,7 +135,7 @@ Full 10-rule verdicts, counterexamples, and Lean theorem names are in [SCORECARD
 | `rule02` | `COUNT(col)` vs `COUNT(*)` | Column is nullable, null-extended by an outer join, `NULL`, or an unverified expression. | `rule02_unsound_nullable`, `rule02_sound_not_null` |
 | `rule04` | `WHERE x = c OR x <> c` (or `!=`) | Either operand is nullable, null-extended by an outer join, `NULL`, or swapped with mismatched collations. | `rule04_unsound_nullable`, `rule04_sound_not_null` |
 | `rule05` | `OUTER JOIN ... WHERE r.col <op> ...` | `WHERE` filters a null-producing outer-join column with `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `LIKE`, or `BETWEEN` (excluding `IS NULL` and `IS NOT NULL`). | `rule05_unsound_outer_join` |
-| `rule07` | `x NOT IN (..., NULL, ...)` | Always blocked because a `NULL` in a `NOT IN` list drops every row. | `rule07_not_in_with_null_always_false`, `rule07_unsound_nullable` |
+| `rule07` | `x NOT IN (a, b, ...)` | A literal `NULL` drops every row. A nullable list column, including one made nullable by an outer join, drops rows where its value is `NULL`. | `rule07_not_in_with_null_always_false`, `rule07_unsound_nullable` |
 | `rule10` | `WHERE x = x` | Column `x` is nullable or null-extended by an outer join. | `rule10_unsound_nullable`, `rule10_sound_not_null` |
 
 ### Action Inputs and Outputs
