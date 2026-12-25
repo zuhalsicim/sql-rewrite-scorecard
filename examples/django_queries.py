@@ -87,10 +87,10 @@ def run_demo(out_dir: Path) -> None:
         no_orders_buggy = list(
             Customer.objects.exclude(id__in=Order.objects.values("customer"))
         )
-        # 2. Safe NOT IN: filter out NULLs in the subquery
+        # 2. Safe NOT IN in SQL, but still blocked by the gate until #36 reads IS NOT NULL filters
         no_orders_safe = list(
             Customer.objects.exclude(
-                id__in=Order.objects.exclude(customer__isnull=True).values("customer")
+                id__in=Order.objects.filter(customer__isnull=False).values("customer")
             )
         )
         # 3. Nullable COUNT(col): counts non-null coupon_code values
@@ -113,6 +113,7 @@ def run_demo(out_dir: Path) -> None:
 
         print(f"Saved {len(sql_statements)} SELECT queries to {queries_path}")
         print(f"Saved SQLite schema to {schema_path}")
+        connection.close()
 
 
 def main() -> int:
