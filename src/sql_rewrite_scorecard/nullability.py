@@ -154,17 +154,6 @@ def resolve_column_ref(
             return actual_table, actual_col, alias_out
         if len(exact_matches) > 1:
             return f"Blocked: ambiguous table reference {qual}.{col}."
-        cte_matches = [tbl for tbl, _ in node.sources if tbl is not None and tbl in tables and col_key in columns[tbl]]
-        distinct_cte_tables = set(cte_matches)
-        if len(distinct_cte_tables) == 1:
-            tbl_key = next(iter(distinct_cte_tables))
-            return tables[tbl_key], columns[tbl_key][col_key], None
-        if len(distinct_cte_tables) > 1:
-            return f"Blocked: ambiguous column {qual}.{col} across CTE or derived sources."
-        if qual_key in tables:
-            actual_table = tables[qual_key]
-            actual_col = columns[qual_key].get(col_key, col)
-            return actual_table, actual_col, None
         return f"Blocked: could not resolve {qual}.{col} against loaded schema."
 
     base_sources = [(tbl, alias_name) for tbl, alias_name in node.sources if tbl is not None and tbl in tables]
@@ -194,6 +183,32 @@ def is_source_null_extended(node: JoinNode, table: str, alias: str | None) -> bo
     return any(matches_source(ref, table_key, alias_key) for ref in node.null_extended)
 
 
+def binding_scope(ref: ColumnRef, scopes: tuple[JoinNode, ...]) -> JoinNode:
+    """Return the innermost query that names the qualifier, or the innermost query of all.
+
+    Bind the qualifier before column lookup: a local column with the same
+    name must not hide a correlated reference to a null-extended table.
+    """
+    qual, _ = ref
+    if qual is not None:
+        for scope in scopes:
+            if any(alias == qual.lower() for _, alias in scope.sources):
+                return scope
+    return scopes[0]
+
+
+def unverified_projection(ref: ColumnRef, node: JoinNode, tables: dict[str, str]) -> str | None:
+    """Return why the column may come out of a CTE or derived table, or None if it is a base table's."""
+    qual, col = ref
+    if not any(tbl is None or tbl not in tables for tbl, _ in node.sources):
+        return None
+    if qual is None:
+        return f"Blocked: could not verify projection nullability of {col} across derived table or CTE."
+    if any(tbl is not None and tbl in tables and alias == qual.lower() for tbl, alias in node.sources):
+        return None
+    return f"Blocked: could not verify projection nullability of derived or CTE reference {qual}.{col}."
+
+
 def inspect_column_nullability(
     conn: sqlite3.Connection,
     ref: ColumnRef,
@@ -201,38 +216,20 @@ def inspect_column_nullability(
     tables: dict[str, str],
     columns: dict[str, dict[str, str]],
 ) -> ColumnNullability:
-    qual, col = ref
-    # Bind the qualifier before column lookup: a local column with the same
-    # name must not hide a correlated reference to a null-extended table.
-    if qual is not None and node.enclosing is not None:
-        scope: JoinNode | None = node
-        while scope is not None:
-            if any(alias == qual.lower() for _, alias in scope.sources):
-                node = scope
-                break
-            scope = scope.enclosing
-    has_non_base_source = any(tbl is None or tbl not in tables for tbl, _ in node.sources)
-    if qual is not None:
-        qual_key = qual.lower()
-        direct_base_matches = [
-            (tbl, alias_name)
-            for tbl, alias_name in node.sources
-            if tbl is not None and alias_name == qual_key and tbl in tables
-        ]
-        if not direct_base_matches and has_non_base_source:
-            return ColumnNullability(
-                label=format_ref(ref),
-                is_not_null=False,
-                is_null_extended=any(alias_name == qual_key for _, alias_name in node.null_extended),
-                error=f"Blocked: could not verify projection nullability of derived or CTE reference {qual}.{col}.",
-                resolved_key=None,
-            )
-    elif has_non_base_source:
+    qual, _ = ref
+    scopes = [node]
+    while scopes[-1].enclosing is not None:
+        scopes.append(scopes[-1].enclosing)
+    node = binding_scope(ref, tuple(scopes))
+    projection_error = unverified_projection(ref, node, tables)
+    if projection_error is not None:
         return ColumnNullability(
             label=format_ref(ref),
             is_not_null=False,
-            is_null_extended=bool(node.null_extended),
-            error=f"Blocked: could not verify projection nullability of {col} across derived table or CTE.",
+            is_null_extended=bool(node.null_extended)
+            if qual is None
+            else any(alias == qual.lower() for _, alias in node.null_extended),
+            error=projection_error,
             resolved_key=None,
         )
 

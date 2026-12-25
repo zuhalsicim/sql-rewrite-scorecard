@@ -9,6 +9,8 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 - Each release carries the built package, so it can be installed without Git.
 
 ### Fixed
+- The gate allowed a rewrite on `orders.id` when `orders` was a CTE or derived table with the name of a real table whose `id` is `NOT NULL`. It read the real table's `NOT NULL`, although the column could hold `NULL`. The gate now blocks these.
+- A correlated column such as `o.id` was looked up in the subquery when its table stood in the query around it.
 - A condition inside hundreds of parentheses took many seconds.
 - The tests printed more than a thousand warnings on Python 3.13 and newer.
 
