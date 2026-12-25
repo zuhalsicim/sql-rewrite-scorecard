@@ -1,10 +1,11 @@
-## Summary
+## What changes, and why
 
-State the mechanism changed, the SQL rewrite rule or Lean 4 theorem affected, and why the change is needed.
+A small example (schema, query, and what the gate said before) helps most.
 
-## Verification
+## Checks
 
-- [ ] `lake build` and `lake env lean SqlScorecard/AxiomsCheck.lean` pass with zero `sorryAx` and zero `Classical.choice`
-- [ ] `python -m unittest discover -s tests -v` passes
-- [ ] `python examples/quickstart.py` and `python scripts/check_spdx.py` pass
-- [ ] `ruff check .` and `vulture` pass with zero warnings
+- [ ] `python -m unittest discover -s tests`
+- [ ] `python scripts/check_spdx.py`, `ruff check .` and `vulture`
+- [ ] Only if you changed a `.lean` file: `lake build` and `lake env lean SqlScorecard/AxiomsCheck.lean`
+
+CI runs all of this again. If something fails and you do not see why, open the pull request anyway and ask.

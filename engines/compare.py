@@ -18,6 +18,7 @@ import random
 import sqlite3
 import sys
 import time
+import weakref
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -151,7 +152,12 @@ def sqlite(tables: Tables, _nullable: bool) -> Run:
     for table, cols in COLUMNS.items():
         con.execute(f"CREATE TABLE {table} ({', '.join(f'{c} INTEGER' for c in cols)})")
         con.executemany(f"INSERT INTO {table} VALUES (?, ?, ?)", tables[table])
-    return lambda query: con.execute(query).fetchall()
+
+    def run(query: str) -> list[tuple[Any, ...]]:
+        return con.execute(query).fetchall()
+
+    weakref.finalize(run, con.close)  # Python 3.13 and newer warn about every connection left open
+    return run
 
 
 def duckdb(tables: Tables, _nullable: bool) -> Run:

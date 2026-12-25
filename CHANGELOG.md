@@ -10,6 +10,7 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 
 ### Fixed
 - A condition inside hundreds of parentheses took many seconds.
+- The tests printed more than a thousand warnings on Python 3.13 and newer.
 
 ## [1.4.0] - 2026-12-25
 
