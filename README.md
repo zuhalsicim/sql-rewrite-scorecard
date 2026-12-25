@@ -18,7 +18,7 @@ in a `WHERE`.
 
 - **Try it in your browser:** [paste a schema and your queries](https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/), nothing to install and nothing sent anywhere
 - **Interactive SQL 3VL Lab:** [https://zuhalsicimkaradavut.com/sql-null/](https://zuhalsicimkaradavut.com/sql-null/) · **10-rule table:** [SCORECARD.md](SCORECARD.md) · **Engine & optimizer audit:** [OPTIMIZER_AUDIT.md](OPTIMIZER_AUDIT.md)
-- **Install Python package:** `pip install git+https://github.com/zuhalsicim/sql-rewrite-scorecard.git`
+- **Install Python package:** `pip install https://github.com/zuhalsicim/sql-rewrite-scorecard/releases/download/v1.4.0/sql_rewrite_scorecard-1.4.0-py3-none-any.whl`
 - **GitHub Marketplace Action:** `uses: zuhalsicim/sql-rewrite-scorecard@v1`
 - **Zenodo Archive:** [https://doi.org/10.5281/zenodo.24952531](https://doi.org/10.5281/zenodo.24952531)
 
@@ -32,7 +32,7 @@ in a `WHERE`.
 ## Try It on Your Own Queries
 
 ```sh
-pip install git+https://github.com/zuhalsicim/sql-rewrite-scorecard.git
+pip install https://github.com/zuhalsicim/sql-rewrite-scorecard/releases/download/v1.4.0/sql_rewrite_scorecard-1.4.0-py3-none-any.whl
 pg_dump --schema-only mydb > schema.sql
 sql-rewrite-gate --schema schema.sql --dialect postgres --sql-file queries/
 ```
