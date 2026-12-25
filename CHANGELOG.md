@@ -16,6 +16,7 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 ### Fixed
 - Names with letters outside ASCII, such as `größe`, were split into pieces.
 - Large SQL files were slow to read, because the line number of every statement was counted from the first line.
+- A condition inside hundreds of parentheses took many seconds.
 
 ## [1.3.1] - 2026-12-22
 

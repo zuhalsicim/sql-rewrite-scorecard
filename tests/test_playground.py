@@ -47,6 +47,11 @@ class PlaygroundTest(unittest.TestCase):
         self.assertIn("the schema", str(report["error"]))
         self.assertNotIn("schema.sql", str(report["error"]))
 
+    def test_condition_inside_many_parentheses(self) -> None:
+        query = f"SELECT id FROM a WHERE {'(' * 300}x NOT IN (SELECT x FROM a){')' * 300}"
+        report = self.ask("CREATE TABLE a (id INTEGER NOT NULL, x INTEGER);", "sqlite", query)
+        self.assertEqual((report["checked_count"], report["blocked_count"]), (1, 1))
+
     def test_page_finds_all_its_files(self) -> None:
         names = sorted(path.name for path in self.site.iterdir())
         page = ["app.js", "examples.js", "icon.svg", "index.html"]

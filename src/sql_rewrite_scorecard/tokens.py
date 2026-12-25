@@ -181,9 +181,24 @@ def find_matching_open_paren(tokens: list[Token], close_idx: int) -> int | None:
 
 
 def unwrap_parens(tokens: list[Token]) -> list[Token]:
-    while len(tokens) >= 2 and is_punct(tokens, 0, "(") and find_matching_paren(tokens, 0) == len(tokens) - 1:
-        tokens = tokens[1:-1]
-    return tokens
+    """Remove the parentheses around the whole expression, reading the tokens only once."""
+    if not is_punct(tokens, 0, "("):
+        return tokens
+    open_idxs: list[int] = []
+    close_of: dict[int, int] = {}
+    for idx, token in enumerate(tokens):
+        if token == ("PUNCT", "("):
+            open_idxs.append(idx)
+        elif token == ("PUNCT", ")") and open_idxs:
+            close_of[open_idxs.pop()] = idx
+    start, end = 0, len(tokens)
+    while end - start >= 2 and tokens[start] == ("PUNCT", "("):
+        if start not in close_of:
+            raise ValueError("Unmatched parenthesis in SQL query.")
+        if close_of[start] != end - 1:
+            break
+        start, end = start + 1, end - 1
+    return tokens[start:end]
 
 
 def is_subquery_tokens(tokens: list[Token]) -> bool:

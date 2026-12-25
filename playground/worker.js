@@ -25,6 +25,13 @@ ready.then(
 
 addEventListener("message", async ({ data }) => {
   const check = await ready;
-  const report = JSON.parse(check(data.schema, data.dialect, data.queries));
+  let report;
+  try {
+    report = JSON.parse(check(data.schema, data.dialect, data.queries));
+  } catch (error) {
+    // The last line of a Python traceback names the error.
+    const reason = String(error).trim().split("\n").at(-1);
+    report = { error: `The check itself failed (${reason}). Please report it, so that it can be fixed.` };
+  }
   postMessage({ kind: "report", id: data.id, report });
 });
