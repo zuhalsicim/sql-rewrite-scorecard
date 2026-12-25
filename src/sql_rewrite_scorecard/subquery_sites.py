@@ -93,7 +93,9 @@ def extract_lhs_column_ref(tokens: list[Token], not_pos: int) -> ColumnRef | Non
 
 
 # A prefix NOT has lower precedence than IN and comparisons. Only recognize an
-# entire membership predicate; e.g. NOT (x IN (...) AND y) is not this shape.
+# entire membership predicate; e.g. NOT (x IN (...) AND y) is not this shape. The one
+# exception is y = x IS NOT NULL, which Django writes for exclude(x__in=...) on a
+# nullable column; see _not_null_guard_end.
 _PREFIX_END_WORDS = FROM_STOP_KEYWORDS | JOIN_START_KEYWORDS | frozenset({
     "AND", "OR", "FROM", "AS", "WHEN", "THEN", "ELSE", "END", "FETCH", "OFFSET", "FOR",
 })
@@ -134,11 +136,45 @@ def match_not_in(tokens: list[Token], idx: int) -> tuple[ColumnRef | None, int, 
     NOT, recognize a bare (possibly qualified or parenthesized) column followed
     by IN, optionally wrapped as a whole predicate. No SQL tokens are rewritten.
     """
+    match = _match_not_in(tokens, idx)
+    return None if match is None else match[:4]
+
+
+def not_in_lhs_guarded(tokens: list[Token], idx: int) -> bool:
+    """Whether the site at idx is NOT (x IN (...) AND x IS NOT NULL).
+
+    A NULL x then makes the whole predicate true, the same as NOT EXISTS, so only
+    the subquery column decides whether the rewrite is sound.
+    """
+    match = _match_not_in(tokens, idx)
+    return match is not None and match[4]
+
+
+def _not_null_guard_end(tokens: list[Token], pos: int, lhs_ref: ColumnRef, end: int) -> int | None:
+    """Return the index after AND <lhs> IS NOT NULL when it ends exactly at end."""
+    if not is_word(tokens, pos, "AND") or end < pos + 5:
+        return None
+    if not (is_word(tokens, end - 3, "IS") and is_word(tokens, end - 2, "NOT") and is_word(tokens, end - 1, "NULL")):
+        return None
+    guard_ref = parse_bare_column_ref(tokens[pos + 1 : end - 3])
+    if guard_ref is None or _ref_key(guard_ref) != _ref_key(lhs_ref):
+        return None
+    return end
+
+
+def _ref_key(ref: ColumnRef) -> tuple[str | None, str]:
+    qual, col = ref
+    return (qual.lower() if qual is not None else None, col.lower())
+
+
+def _match_not_in(
+    tokens: list[Token], idx: int
+) -> tuple[ColumnRef | None, int, int, int, bool] | None:
     if not is_word(tokens, idx, "NOT"):
         return None
     if is_word(tokens, idx + 1, "IN") and is_punct(tokens, idx + 2, "("):
         close = find_matching_paren(tokens, idx + 2)
-        return extract_lhs_column_ref(tokens, idx), idx + 2, close, close + 1
+        return extract_lhs_column_ref(tokens, idx), idx + 2, close, close + 1, False
     if not _is_lhs_boundary(tokens, idx - 1):
         return None
 
@@ -162,6 +198,14 @@ def match_not_in(tokens: list[Token], idx: int) -> tuple[ColumnRef | None, int, 
     rhs_open = lhs_end + 1
     rhs_close = find_matching_paren(tokens, rhs_open)
     next_idx = rhs_close + 1
+    guarded = False
+    # The guard has to sit inside the innermost wrapper: without one, NOT binds
+    # tighter than AND and the guard is a separate condition.
+    if wrappers:
+        guard_end = _not_null_guard_end(tokens, next_idx, lhs_ref, wrappers[-1])
+        if guard_end is not None:
+            next_idx = guard_end
+            guarded = True
     for close in reversed(wrappers):
         if next_idx != close:
             return None
@@ -172,7 +216,7 @@ def match_not_in(tokens: list[Token], idx: int) -> tuple[ColumnRef | None, int, 
         or _implicit_select_alias(tokens, idx, next_idx)
     ):
         return None
-    return lhs_ref, rhs_open, rhs_close, next_idx
+    return lhs_ref, rhs_open, rhs_close, next_idx, guarded
 
 
 def split_compound_branches(tokens: list[Token]) -> list[list[Token]]:
@@ -333,6 +377,7 @@ def collect_not_in_sites_with(
                             lhs_ref=lhs_ref,
                             inner_branches=tuple(inner_branches),
                             enclosing=enclosing,
+                            lhs_guarded=not_in_lhs_guarded(branch_unwrapped, idx),
                         )
                     )
                     sites.extend(collect(sub_tokens, ctes, enclosing=(node, *enclosing)))
