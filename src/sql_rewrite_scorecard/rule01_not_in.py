@@ -18,6 +18,7 @@ from sql_rewrite_scorecard.nullability import (
     resolve_column_ref,
     unverified_projection,
 )
+from sql_rewrite_scorecard.subquery_sites import is_ref_filtered_not_null
 from sql_rewrite_scorecard.tokens import tokenize_sql
 
 
@@ -68,6 +69,7 @@ def _check_query_outer_join(
     *,
     outer_alias: str | None = None,
     inner_alias: str | None = None,
+    inner_filtered_not_null: bool = False,
 ) -> GateDecision | None:
     """Return a blocking GateDecision if either the outer or inner column can be null-extended."""
     if outer_alias is not None and IDENT_RE.fullmatch(outer_alias) is None:
@@ -121,7 +123,7 @@ def _check_query_outer_join(
             f"Blocked: could not locate {inner_alias or inner_table} in query NOT IN subquery "
             "FROM clause to verify outer-join nullability.",
         )
-    if any(
+    if not inner_filtered_not_null and any(
         any(matches_source(ref, inner_table_key, inner_alias_key) for ref in sub.null_extended)
         for sub in matching_subqueries
     ):
@@ -154,18 +156,20 @@ def allow_not_in_to_not_exists(
     outer_null_extended: bool = False,
     inner_alias: str | None = None,
     inner_null_extended: bool = False,
+    inner_filtered_not_null: bool = False,
 ) -> GateDecision:
     """Allow `NOT IN` to `NOT EXISTS` only when both columns are NOT NULL, share a collation,
     and neither column is null-extended by an outer join.
     """
     missing: list[str] = []
     nullable: list[str] = []
-    for table, column in ((outer_table, outer_column), (inner_table, inner_column)):
+    checks = [(outer_table, outer_column, True), (inner_table, inner_column, not inner_filtered_not_null)]
+    for table, column, check_null in checks:
         flag = notnull_flag(conn, table, column)
         qualified = f"{table}.{column}"
         if flag is None:
             missing.append(qualified)
-        elif flag != 1:
+        elif flag != 1 and check_null:
             nullable.append(qualified)
     if missing:
         return GateDecision(False, "Blocked: missing column " + ", ".join(missing) + ".")
@@ -183,7 +187,7 @@ def allow_not_in_to_not_exists(
             f"Blocked: {target_label} can be null-extended by an outer join; "
             "NOT IN to NOT EXISTS is unsound under SQL three-valued logic.",
         )
-    if inner_null_extended:
+    if inner_null_extended and not inner_filtered_not_null:
         inner_label = f"{inner_alias}.{inner_column}" if inner_alias is not None else f"{inner_table}.{inner_column}"
         return GateDecision(
             False,
@@ -199,6 +203,7 @@ def allow_not_in_to_not_exists(
             inner_column,
             outer_alias=outer_alias,
             inner_alias=inner_alias,
+            inner_filtered_not_null=inner_filtered_not_null,
         )
         if outer_join_block is not None:
             return outer_join_block
@@ -217,6 +222,15 @@ def allow_not_in_to_not_exists(
             "NOT IN and NOT EXISTS apply different collation precedence.",
         )
     if query is not None:
+        if inner_filtered_not_null:
+            filtered_label = (
+                f"{inner_alias}.{inner_column}" if inner_alias is not None else f"{inner_table}.{inner_column}"
+            )
+            return GateDecision(
+                True,
+                f"Allowed: the subquery column {filtered_label} is filtered by IS NOT NULL, "
+                "both columns share a collation, and the outer column is not null-extended by an outer join.",
+            )
         return GateDecision(
             True,
             "Allowed: both columns are NOT NULL, share a collation, "
@@ -289,6 +303,9 @@ def evaluate_not_in_site(
         inner_table, inner_col, inner_alias = inner_resolved
         cur_inner_label = f"{inner_alias or inner_table}.{inner_col}"
         resolved_inner_labels.append(cur_inner_label)
+        inner_filtered_not_null = is_ref_filtered_not_null(
+            inner_node.where_not_null, inner_col, inner_table, inner_alias, len(inner_node.sources)
+        )
         try:
             if single_site:
                 decision = allow_not_in_to_not_exists(
@@ -300,6 +317,7 @@ def evaluate_not_in_site(
                     query=stmt_sql,
                     outer_alias=outer_alias,
                     inner_alias=inner_alias,
+                    inner_filtered_not_null=inner_filtered_not_null,
                 )
             else:
                 outer_null_ext = any(
@@ -328,13 +346,22 @@ def evaluate_not_in_site(
                     outer_null_extended=outer_null_ext,
                     inner_alias=inner_alias,
                     inner_null_extended=inner_null_ext,
+                    inner_filtered_not_null=inner_filtered_not_null,
                 )
                 if decision.allowed:
-                    decision = GateDecision(
-                        True,
-                        "Allowed: both columns are NOT NULL, share a collation, "
-                        "and neither column is null-extended by an outer join.",
-                    )
+                    if inner_filtered_not_null:
+                        decision = GateDecision(
+                            True,
+                            f"Allowed: the subquery column {cur_inner_label} is filtered by IS NOT NULL, "
+                            "both columns share a collation, and the outer column is not null-extended "
+                            "by an outer join.",
+                        )
+                    else:
+                        decision = GateDecision(
+                            True,
+                            "Allowed: both columns are NOT NULL, share a collation, "
+                            "and neither column is null-extended by an outer join.",
+                        )
         except ValueError as exc:
             decision = GateDecision(False, f"Blocked: {exc}")
         if not decision.allowed:

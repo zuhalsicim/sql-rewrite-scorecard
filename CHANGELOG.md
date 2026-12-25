@@ -4,6 +4,9 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Rule 1 and Rule 2 accept a column that the top-level `WHERE` filters with `col IS NOT NULL` (alone or joined with `AND`): `x NOT IN (SELECT y FROM r WHERE y IS NOT NULL)` and `COUNT(y) ... WHERE y IS NOT NULL` are allowed. A top-level `OR` still blocks (#36).
+
 ## [1.4.1] - 2026-12-25
 
 ### Added

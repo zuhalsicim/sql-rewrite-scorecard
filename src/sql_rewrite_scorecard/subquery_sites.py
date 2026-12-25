@@ -23,6 +23,7 @@ from sql_rewrite_scorecard.tokens import (
     is_subquery_tokens,
     is_word,
     runs_before_grouping,
+    split_top_level_bool,
     unwrap_parens,
 )
 
@@ -90,6 +91,57 @@ def extract_lhs_column_ref(tokens: list[Token], not_pos: int) -> ColumnRef | Non
     if not _is_lhs_boundary(tokens, start - 1):
         return None
     return parse_bare_column_ref(tokens[start : end + 1])
+
+
+def not_null_filtered_refs(tokens: list[Token]) -> tuple[ColumnRef, ...]:
+    """Column refs that the query's top-level WHERE guarantees are not NULL.
+
+    Only `col IS NOT NULL` conjuncts count, alone or joined with AND at the top
+    level of WHERE. A top-level OR can let NULL rows through and gives no
+    guarantee. Subquery WHERE clauses are not read here.
+    """
+    refs: list[ColumnRef] = []
+    for where in extract_clause_slices(tokens, frozenset({"WHERE"})):
+        if len(split_top_level_bool(where, "OR")) > 1:
+            continue
+        for conjunct in split_top_level_bool(where, "AND"):
+            atom = unwrap_parens(conjunct)
+            if len(atom) < 4:
+                continue
+            if not (
+                is_word(atom, len(atom) - 3, "IS")
+                and is_word(atom, len(atom) - 2, "NOT")
+                and is_word(atom, len(atom) - 1, "NULL")
+            ):
+                continue
+            ref = parse_bare_column_ref(atom[:-3])
+            if ref is not None:
+                refs.append(ref)
+    return tuple(refs)
+
+
+def is_ref_filtered_not_null(
+    filter_refs: tuple[ColumnRef, ...],
+    column: str,
+    table: str,
+    alias: str | None,
+    source_count: int,
+) -> bool:
+    """Return True if one filter ref names this resolved column unambiguously."""
+    column_key = column.lower()
+    table_key = table.lower()
+    alias_key = alias.lower() if alias is not None else None
+    for qual, name in filter_refs:
+        if name.lower() != column_key:
+            continue
+        if qual is None:
+            if source_count == 1:
+                return True
+            continue
+        qual_key = qual.lower()
+        if qual_key == table_key or (alias_key is not None and qual_key == alias_key):
+            return True
+    return False
 
 
 # A prefix NOT has lower precedence than IN and comparisons. Only recognize an
@@ -284,7 +336,12 @@ def extract_subquery_branches_with(
         branch_analysis = analyze_fn(branch_unwrapped, ctes)
         target = extract_select_target(branch_unwrapped)
         node = branch_analysis.outer
-        result.append((replace(node, total_row=node.total_row or has_total_row(branch_unwrapped)), target))
+        node = replace(
+            node,
+            total_row=node.total_row or has_total_row(branch_unwrapped),
+            where_not_null=not_null_filtered_refs(branch_unwrapped),
+        )
+        result.append((node, target))
     return result
 
 

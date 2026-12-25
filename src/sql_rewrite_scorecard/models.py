@@ -157,6 +157,8 @@ class JoinNode:
     # A total row of ROLLUP, CUBE or GROUPING SETS can hold NULL in these sources.
     total_row: bool = False
     enclosing: JoinNode | None = None
+    # Columns that top-level WHERE conjunctions guarantee are not NULL (no top-level OR).
+    where_not_null: tuple[ColumnRef, ...] = ()
 
 
 @dataclass(frozen=True)
