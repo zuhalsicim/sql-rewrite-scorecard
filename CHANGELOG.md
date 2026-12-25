@@ -7,6 +7,7 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 ### Added
 - `--dialect postgres` and the action input `dialect` read a PostgreSQL schema such as the output of `pg_dump --schema-only`. 22,536 columns from the public schemas of eight projects were compared with PostgreSQL 19 and all had the same `NOT NULL`. Tables that need an extension were not compared.
 - A pre-commit hook, `sql-rewrite-gate`.
+- A page that runs the gate in the browser, <https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/>. The schema and the queries stay in the tab.
 - `--sql-file` takes several files and directories.
 
 ### Changed

@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- Copyright 2026 Zuhal Karadavut -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; worker-src 'self' https://cdn.jsdelivr.net/pyodide/v314.0.8/full/; base-uri 'none'; form-action 'none'"
+    />
+    <title>Check a SQL rewrite against your schema | sql-rewrite-scorecard</title>
+    <meta
+      name="description"
+      content="Paste a SQLite or PostgreSQL schema and your queries. See which rewrites, such as NOT IN to NOT EXISTS, change the rows when a column is NULL. Runs in your browser."
+    />
+    <link rel="canonical" href="https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/" />
+    <meta property="og:title" content="Which SQL rewrites are safe on your schema?" />
+    <meta
+      property="og:description"
+      content="Paste your tables and queries and see which rewrites change the rows when a column is NULL. Runs in your browser."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/" />
+    <meta property="og:image" content="https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/preview.jpg" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Which SQL rewrites are safe on your schema?</h1>
+      <p>
+        <code>NOT IN</code> and <code>NOT EXISTS</code> return the same rows until a column holds
+        <span class="null">NULL</span>. Paste your tables and queries, and see which rewrites stay correct. Everything
+        runs in this browser tab. Your text is not sent anywhere.
+      </p>
+    </header>
+
+    <main>
+      <section class="input" aria-label="Your SQL">
+        <p class="example">
+          <label for="examples">Example</label>
+          <select id="examples"></select>
+        </p>
+        <div class="editor">
+          <div class="bar">
+            <label for="schema">Schema</label>
+            <span>
+              <label for="dialect">written for</label>
+              <select id="dialect">
+                <option value="sqlite">SQLite</option>
+                <option value="postgres">PostgreSQL</option>
+              </select>
+            </span>
+          </div>
+          <textarea id="schema" rows="9" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        </div>
+        <div class="editor">
+          <div class="bar"><label for="queries">Queries</label></div>
+          <textarea id="queries" rows="8" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        </div>
+      </section>
+
+      <section class="output" aria-label="Result">
+        <p id="status" role="status">Loading Python. This takes a few seconds on the first visit.</p>
+        <ol id="verdicts"></ol>
+        <p class="actions">
+          <button id="share" type="button">Copy link</button>
+          <a id="issue" href="https://github.com/zuhalsicim/sql-rewrite-scorecard/issues/new?template=wrong-answer.yml"
+            >Report a wrong answer</a
+          >
+        </p>
+        <p class="note">
+          The link carries your schema and queries. A report opens on GitHub, where you can edit it first.
+        </p>
+      </section>
+    </main>
+
+    <footer>
+      <h2>Run it on every pull request</h2>
+      <p>
+        The same check runs on your computer, as a pre-commit hook and as a GitHub Action. It needs only Python 3.11.
+      </p>
+      <pre><code>pip install git+https://github.com/zuhalsicim/sql-rewrite-scorecard.git
+sql-rewrite-gate --schema schema.sql --sql-file queries/</code></pre>
+      <p>
+        Every rule is
+        <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/SCORECARD.md">proved in Lean 4</a>.
+        Missing a rule or a database?
+        <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/labels/good%20first%20issue">These tasks</a> are
+        small and open to anyone.
+      </p>
+      <p>Made by <a href="https://zuhalsicimkaradavut.com">Zuhal Karadavut</a>. Apache 2.0.</p>
+    </footer>
+  </body>
+</html>

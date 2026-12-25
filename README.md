@@ -16,6 +16,7 @@ in a `WHERE`.
   </a>
 </p>
 
+- **Try it in your browser:** [paste a schema and your queries](https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/), nothing to install and nothing sent anywhere
 - **Interactive SQL 3VL Lab:** [https://zuhalsicimkaradavut.com/sql-null/](https://zuhalsicimkaradavut.com/sql-null/) · **10-rule table:** [SCORECARD.md](SCORECARD.md) · **Engine & optimizer audit:** [OPTIMIZER_AUDIT.md](OPTIMIZER_AUDIT.md)
 - **Install Python package:** `pip install git+https://github.com/zuhalsicim/sql-rewrite-scorecard.git`
 - **GitHub Marketplace Action:** `uses: zuhalsicim/sql-rewrite-scorecard@v1`

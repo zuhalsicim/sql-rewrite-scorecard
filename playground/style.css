@@ -1,0 +1,269 @@
+/* Copyright 2026 Zuhal Karadavut */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Hatching means "unknown", the third truth value. It marks NULL and every rewrite that NULL can break. */
+
+:root {
+  color-scheme: light dark;
+  --page: #e9eff0;
+  --field: #ffffff;
+  --ink: #0d2329;
+  --quiet: #45606a;
+  --line: #b4c5ca;
+  --safe: #0f766e;
+  --unsafe: #b3301d;
+  --hatch: repeating-linear-gradient(-45deg, var(--unsafe) 0 3px, transparent 3px 7px);
+  --code: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0e2127;
+    --field: #15303a;
+    --ink: #e6f0f1;
+    --quiet: #a3bcc3;
+    --line: #38545e;
+    --safe: #4cc2b4;
+    --unsafe: #ff8f78;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 76rem;
+  padding: 2.5rem clamp(1rem, 4vw, 3rem) 4rem;
+  background: var(--page);
+  color: var(--ink);
+  font:
+    1.0625rem/1.55 Candara,
+    Optima,
+    "Noto Sans",
+    "Segoe UI",
+    sans-serif;
+  font-variant-numeric: lining-nums;
+}
+
+h1 {
+  margin: 0 0 0.75rem;
+  font-size: clamp(1.9rem, 4.6vw, 3.1rem);
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+}
+
+h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.35rem;
+  line-height: 1.25;
+}
+
+header p {
+  margin: 0;
+  max-width: 44rem;
+  font-size: 1.1875rem;
+}
+
+code,
+pre,
+textarea {
+  font-family: var(--code);
+  font-size: 0.9375rem;
+}
+
+header code {
+  font-size: 0.92em;
+}
+
+a {
+  color: var(--safe);
+  text-underline-offset: 0.18em;
+}
+
+:focus-visible {
+  outline: 3px solid var(--safe);
+  outline-offset: 2px;
+}
+
+.null {
+  padding: 0.05em 0.35em;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--unsafe) 28%, transparent) 0 3px,
+    transparent 3px 7px
+  );
+  font-family: var(--code);
+  font-size: 0.92em;
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 6fr);
+  gap: 1.5rem 2.75rem;
+  align-items: start;
+  margin: 2.25rem 0 3.5rem;
+}
+
+.example {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin: 0 0 1rem;
+}
+
+.example select {
+  flex: 1;
+  min-width: 0;
+}
+
+select,
+button {
+  min-height: 2.5rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--field);
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  border-color: var(--safe);
+  background: var(--safe);
+  color: var(--page);
+  cursor: pointer;
+}
+
+.editor {
+  margin-bottom: 1rem;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.75rem;
+}
+
+.bar > label {
+  font-size: 1.1875rem;
+  font-weight: 700;
+}
+
+textarea {
+  display: block;
+  width: 100%;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--field);
+  color: inherit;
+  line-height: 1.5;
+  resize: vertical;
+  tab-size: 2;
+}
+
+.output {
+  position: sticky;
+  top: 1.5rem;
+}
+
+#status {
+  margin: 0 0 1rem;
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+#verdicts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.verdict {
+  position: relative;
+  margin-bottom: 1.35rem;
+  padding-left: 1.75rem;
+}
+
+.verdict::before {
+  position: absolute;
+  inset: 0.2rem auto 0.2rem 0;
+  width: 0.8rem;
+  background: var(--safe);
+  content: "";
+}
+
+.verdict.blocked::before {
+  background: var(--hatch);
+}
+
+.verdict p {
+  margin: 0 0 0.2rem;
+  overflow-wrap: anywhere;
+}
+
+.allowed strong {
+  color: var(--safe);
+}
+
+.blocked strong {
+  color: var(--unsafe);
+}
+
+.proof,
+.note {
+  color: var(--quiet);
+  font-size: 0.9375rem;
+}
+
+.proof a {
+  font-family: var(--code);
+  font-size: 0.875rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  align-items: center;
+  margin: 1.75rem 0 0.5rem;
+}
+
+.note {
+  margin: 0;
+  max-width: 32rem;
+}
+
+footer {
+  max-width: 44rem;
+}
+
+footer p {
+  margin: 0 0 1rem;
+}
+
+pre {
+  margin: 0 0 1rem;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  border-left: 0.8rem solid var(--safe);
+  background: var(--field);
+}
+
+@media (max-width: 52rem) {
+  main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .output {
+    position: static;
+  }
+}
