@@ -53,6 +53,8 @@ lake env lean SqlScorecard/AxiomsCheck.lean
 
 CI runs all of this again. If something fails and you do not see why, open the pull request anyway and ask.
 
+AI tools are welcome. Say so in the pull request, and only send code that you have run and can explain.
+
 ## What a change has to keep
 
 - When the gate cannot prove that a value is never `NULL`, it blocks. A false alarm is annoying, a wrong "allowed" breaks what the tool promises.
