@@ -43,6 +43,11 @@ def parse_optional_alias(tokens: list[Token], idx: int) -> tuple[str | None, int
     return None, idx
 
 
+def _skip_brackets(tokens: list[Token], idx: int) -> int:
+    """Return the position after (...) at idx, or idx when there is none."""
+    return find_matching_paren(tokens, idx) + 1 if is_punct(tokens, idx, "(") else idx
+
+
 def parse_join_op(tokens: list[Token], idx: int) -> tuple[str | None, int]:
     if is_punct(tokens, idx, ","):
         return "INNER", idx + 1
@@ -65,8 +70,8 @@ def parse_join_op(tokens: list[Token], idx: int) -> tuple[str | None, int]:
 def skip_join_condition(tokens: list[Token], idx: int, end: int) -> int:
     if idx < end and is_word(tokens, idx, "USING"):
         if idx + 1 < end and is_punct(tokens, idx + 1, "("):
-            close_idx = find_matching_paren(tokens, idx + 1)
-            return close_idx + 1
+            _, pos = parse_optional_alias(tokens, find_matching_paren(tokens, idx + 1) + 1)
+            return pos
         return idx + 1
     if idx < end and is_word(tokens, idx, "ON"):
         pos = idx + 1
@@ -131,6 +136,8 @@ def parse_table_factor(
     ctes: dict[str, JoinNode],
     not_in_subqueries: list[JoinNode],
 ) -> tuple[JoinNode, int]:
+    if is_word(tokens, idx, "LATERAL"):
+        idx += 1
     if idx >= end:
         raise ValueError("Expected table reference in FROM clause.")
     if is_punct(tokens, idx, "("):
@@ -141,9 +148,14 @@ def parse_table_factor(
             not_in_subqueries.extend(inner_analysis.not_in_subqueries)
             alias, next_idx = parse_optional_alias(tokens, close_idx + 1)
             total_row = inner_analysis.outer.total_row or has_total_row(inner_tokens)
-            return _derived_source(inner_analysis.outer, alias, total_row=total_row), next_idx
+            return _derived_source(inner_analysis.outer, alias, total_row=total_row), _skip_brackets(
+                tokens, next_idx
+            )
         node, _ = parse_from_clause(tokens, idx + 1, close_idx, ctes, not_in_subqueries)
-        return node, close_idx + 1
+        alias, next_idx = parse_optional_alias(tokens, close_idx + 1)
+        if alias is not None:
+            node = _derived_source(node, alias, total_row=node.total_row)
+        return node, _skip_brackets(tokens, next_idx)
 
     kind, val = tokens[idx]
     if kind not in ("WORD", "IDENT"):
@@ -155,12 +167,19 @@ def parse_table_factor(
         table_name = tokens[pos + 1][1].lower()
         pos += 2
         schema_qualified = True
-    alias, pos = parse_optional_alias(tokens, pos)
+    after_arguments = _skip_brackets(tokens, pos)
+    is_function = after_arguments != pos
+    alias, pos = parse_optional_alias(tokens, after_arguments)
+    after_columns = _skip_brackets(tokens, pos)
     name = alias or table_name
     if not schema_qualified and table_name in ctes:
         cte_node = ctes[table_name]
-        return _derived_source(cte_node, name, total_row=cte_node.total_row), pos
-    return JoinNode(frozenset({(table_name, name)}), frozenset()), pos
+        return _derived_source(cte_node, name, total_row=cte_node.total_row), after_columns
+    node = JoinNode(frozenset({(table_name, name)}), frozenset())
+    if is_function or after_columns != pos:
+        # The column names of the schema do not hold for a function or a renamed table.
+        node = _derived_source(node, name, total_row=False)
+    return node, after_columns
 
 
 def parse_from_clause(
@@ -178,7 +197,8 @@ def parse_from_clause(
             break
         join_kind, after_op = parse_join_op(tokens, pos)
         if join_kind is None:
-            break
+            # Unknown syntax: a later outer join could still extend every source with NULL.
+            return JoinNode(node.sources, node.sources, node.total_row), pos
         is_comma = is_punct(tokens, pos, ",")
         right, pos = parse_table_factor(tokens, after_op, end, ctes, not_in_subqueries)
         if not is_comma:

@@ -10,6 +10,7 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 
 ### Fixed
 - The gate allowed a rewrite on `orders.id` when `orders` was a CTE or derived table with the name of a real table whose `id` is `NOT NULL`. It read the real table's `NOT NULL`, although the column could hold `NULL`. The gate now blocks these.
+- In `FROM t AS o(id, a)` the names in brackets rename the columns by position. The gate ignored them and read `NOT NULL` from the wrong column. It also stopped reading `FROM` there, at a table function and at some other PostgreSQL syntax, so it missed an outer join that came later.
 - A correlated column such as `o.id` was looked up in the subquery when its table stood in the query around it.
 - A condition inside hundreds of parentheses took many seconds.
 - The tests printed more than a thousand warnings on Python 3.13 and newer.
