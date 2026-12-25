@@ -96,6 +96,49 @@ class TestRule1PrefixNot(unittest.TestCase):
             with self.subTest(pred=pred):
                 self.assertEqual(scan_sql_text(self.conn, f'SELECT x FROM l WHERE {pred}', rules='rule01'), [])
 
+    def test_is_not_null_guard_django_writes_for_a_nullable_column(self) -> None:
+        # Django writes exclude(x__in=...) on a nullable x as NOT (x IN (...) AND x IS NOT NULL).
+        self.conn.executescript(
+            'CREATE TABLE dj (x INT, w INT); INSERT INTO dj VALUES (1, 1), (2, 1), (3, 1), (NULL, 1);'
+        )
+        guarded = 'SELECT x FROM dj WHERE NOT ({x} IN (SELECT {col} FROM r) AND {x} IS NOT NULL) ORDER BY x'
+        not_exists = 'SELECT x FROM dj WHERE NOT EXISTS (SELECT 1 FROM r WHERE r.{col} = dj.x) ORDER BY x'
+
+        # y can be NULL: NOT IN keeps only the NULL row, NOT EXISTS keeps 1, 3 and NULL.
+        query = guarded.format(x='x', col='y')
+        self.assertEqual(fetch_rows(self.conn, query), [(None,)])
+        self.assertEqual(fetch_rows(self.conn, not_exists.format(col='y')), [(None,), (1,), (3,)])
+        findings = scan_sql_text(self.conn, query, rules='rule01')
+        self.assertEqual(len(findings), 1)
+        self.assertFalse(findings[0].allowed)
+        self.assertIn('r.y is nullable', findings[0].reason)
+
+        # z is NOT NULL: allowed even though x can be NULL, and the rows agree.
+        for x in ('x', 'dj.x', '(x)'):
+            query = guarded.format(x=x, col='z')
+            with self.subTest(query=query):
+                findings = scan_sql_text(self.conn, query, rules='rule01')
+                self.assertEqual(len(findings), 1)
+                self.assertTrue(findings[0].allowed, findings[0].reason)
+                self.assertEqual(fetch_rows(self.conn, query), [(None,), (1,), (3,)])
+                self.assertEqual(fetch_rows(self.conn, query), fetch_rows(self.conn, not_exists.format(col='z')))
+
+    def test_is_not_null_guard_must_name_the_column_inside_the_parentheses(self) -> None:
+        self.conn.executescript('CREATE TABLE dj (x INT, w INT);')
+        for pred in (
+            'NOT (x IN (SELECT z FROM r) AND w IS NOT NULL)',
+            'NOT (x IN (SELECT z FROM r) AND x IS NULL)',
+            'NOT (x IN (SELECT z FROM r) AND x IS NOT NULL AND w = 1)',
+            'NOT (x IN (SELECT z FROM r) AND x > 0)',
+        ):
+            with self.subTest(pred=pred):
+                self.assertEqual(scan_sql_text(self.conn, f'SELECT x FROM dj WHERE {pred}', rules='rule01'), [])
+        # Without parentheses NOT binds first, so the guard is a separate condition
+        # and the nullable x is still checked.
+        reference = 'SELECT x FROM dj WHERE x NOT IN (SELECT z FROM r) AND x IS NOT NULL'
+        self.assertFalse(scan_sql_text(self.conn, reference, rules='rule01')[0].allowed)
+        self.assert_same_finding(reference, 'SELECT x FROM dj WHERE NOT x IN (SELECT z FROM r) AND x IS NOT NULL')
+
     def test_select_projection_with_implicit_or_explicit_alias(self) -> None:
         for col in ('y', 'z'):
             rhs = f'(SELECT {col} FROM r)'
