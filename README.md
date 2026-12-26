@@ -229,4 +229,5 @@ python3 scripts/check_spdx.py
 
 Citation metadata is in [CITATION.cff](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/CITATION.cff) (DOI: [10.5281/zenodo.24952531](https://doi.org/10.5281/zenodo.24952531)).
 Author: Zuhal Karadavut ([zuhalsicimkaradavut.com](https://zuhalsicimkaradavut.com), ORCID [0009-0008-0228-3282](https://orcid.org/0009-0008-0228-3282)).
+
 Licensed under the [Apache License, Version 2.0](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/LICENSE); see [NOTICE](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/NOTICE).
