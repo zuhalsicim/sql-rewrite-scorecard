@@ -396,7 +396,8 @@ def check_rule12_avg(
                         allowed=False,
                         reason=(
                             f"Blocked: AVG({expr_label}) targets an expression whose non-nullability "
-                            "cannot be verified against the schema; equivalence to SUM(...) / COUNT(*) is not guaranteed."
+                            "cannot be verified against the schema; equivalence to SUM(...) / COUNT(*) "
+                            "is not guaranteed."
                         ),
                         query=stmt_sql,
                         rule="rule12",
