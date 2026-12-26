@@ -53,6 +53,8 @@ dev = [
 Homepage = "https://zuhalsicimkaradavut.com/sql-null/"
 Repository = "https://github.com/zuhalsicim/sql-rewrite-scorecard"
 Issues = "https://github.com/zuhalsicim/sql-rewrite-scorecard/issues"
+ORCID = "https://orcid.org/0009-0008-0228-3282"
+Playground = "https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/"
 
 [project.scripts]
 sql-rewrite-gate = "sql_rewrite_scorecard.cli:main"
