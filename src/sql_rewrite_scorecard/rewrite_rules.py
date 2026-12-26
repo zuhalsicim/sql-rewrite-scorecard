@@ -9,11 +9,14 @@ import sqlite3
 
 from sql_rewrite_scorecard.ast_visitors import extract_lhs_column_ref, parse_bare_column_ref
 from sql_rewrite_scorecard.models import JoinNode, QueryFinding, Token
+from sql_rewrite_scorecard.subquery_sites import is_ref_filtered_not_null, not_null_filtered_refs
 from sql_rewrite_scorecard.nullability import (
+    binding_scope,
     find_null_extended_ref,
     inspect_column_nullability,
     is_nonnull_literal,
     is_shadowed_bool_column,
+    resolve_column_ref,
 )
 from sql_rewrite_scorecard.rule01_not_in import (
     allow_not_in_to_not_exists,
@@ -51,6 +54,7 @@ def check_rule02_count(
 ) -> list[QueryFinding]:
     """Check Rule 2: COUNT(col) equivalence to COUNT(*) on nullable or outer-joined columns."""
     findings: list[QueryFinding] = []
+    filtered_refs = not_null_filtered_refs(branch_tokens)
     idx = 0
     end = len(branch_tokens)
     while idx < end:
@@ -112,8 +116,22 @@ def check_rule02_count(
                 )
                 continue
             info = inspect_column_nullability(conn, col_ref, node, tables, columns)
+            scopes = [node]
+            while scopes[-1].enclosing is not None:
+                scopes.append(scopes[-1].enclosing)
+            bound_scope = binding_scope(col_ref, tuple(scopes))
+            resolved_col = resolve_column_ref(col_ref, bound_scope, tables, columns)
+            filtered_not_null = not isinstance(resolved_col, str) and is_ref_filtered_not_null(
+                filtered_refs, resolved_col[1], resolved_col[0], resolved_col[2], len(bound_scope.sources)
+            )
             if info.error is not None:
                 allowed, theorem, reason = False, "rule02_unsound_nullable", info.error
+            elif filtered_not_null:
+                allowed, theorem = True, "rule02_sound_not_null"
+                reason = (
+                    f"Allowed: {info.label} is filtered by IS NOT NULL in the WHERE clause; "
+                    f"COUNT({info.label}) equals COUNT(*)."
+                )
             elif not info.is_not_null:
                 allowed, theorem = False, "rule02_unsound_nullable"
                 reason = (

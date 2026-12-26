@@ -411,3 +411,73 @@ class TestRule1SchemaGate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNotNullWhereFilter(unittest.TestCase):
+    """Issue #36: WHERE col IS NOT NULL at the top level removes NULLs before NOT IN / COUNT."""
+
+    def setUp(self) -> None:
+        self.conn = load_db(
+            [
+                "CREATE TABLE l (x INT NOT NULL);",
+                "INSERT INTO l VALUES (1), (2);",
+                "CREATE TABLE r (y INT, z INT NOT NULL);",
+                "INSERT INTO r VALUES (2, 2), (NULL, 2);",
+            ]
+        )
+        self.addCleanup(self.conn.close)
+
+    def verdicts(self, query: str) -> list[tuple[str, bool, str]]:
+        return [(f.rule, f.allowed, f.lean_theorem) for f in scan_sql_text(self.conn, query)]
+
+    def test_unfiltered_not_in_is_blocked_and_filtered_matches(self) -> None:
+        blocked = "SELECT x FROM l WHERE x NOT IN (SELECT y FROM r)"
+        self.assertEqual(self.verdicts(blocked), [("rule01", False, "rule01_unsound_nullable")])
+        self.assertEqual(fetch_rows(self.conn, blocked), [])
+
+        allowed = "SELECT x FROM l WHERE x NOT IN (SELECT y FROM r WHERE y IS NOT NULL) ORDER BY x"
+        self.assertEqual(self.verdicts(allowed), [("rule01", True, "rule01_sound_not_null")])
+        self.assertEqual(fetch_rows(self.conn, allowed), [(1,)])
+        self.assertEqual(fetch_rows(self.conn, f"{blocked} AND 1 = 1"), [])
+
+    def test_rule01_accepts_top_level_and_and_rejects_or(self) -> None:
+        for subquery in (
+            "SELECT y FROM r WHERE y IS NOT NULL",
+            "SELECT y FROM r WHERE y IS NOT NULL AND z = 2",
+            "SELECT y FROM r WHERE z = 2 AND y IS NOT NULL",
+            "SELECT y FROM r WHERE (y IS NOT NULL)",
+            "SELECT r.y FROM r WHERE r.y IS NOT NULL",
+            "SELECT q.y FROM r q WHERE q.y IS NOT NULL",
+        ):
+            with self.subTest(subquery=subquery):
+                query = f"SELECT x FROM l WHERE x NOT IN ({subquery})"
+                self.assertEqual(self.verdicts(query), [("rule01", True, "rule01_sound_not_null")])
+
+        for subquery in (
+            "SELECT y FROM r WHERE y IS NOT NULL OR z = 2",
+            "SELECT y FROM r WHERE (y IS NOT NULL OR z = 2)",
+            "SELECT y FROM r WHERE z IS NOT NULL",
+            "SELECT y FROM r WHERE y IS NULL",
+        ):
+            with self.subTest(subquery=subquery):
+                query = f"SELECT x FROM l WHERE x NOT IN ({subquery})"
+                self.assertEqual(self.verdicts(query), [("rule01", False, "rule01_unsound_nullable")])
+
+    def test_rule02_count_accepts_the_same_where_filter(self) -> None:
+        for query in (
+            "SELECT COUNT(y) FROM r WHERE y IS NOT NULL",
+            "SELECT COUNT(y) FROM r WHERE z = 2 AND y IS NOT NULL",
+            "SELECT COUNT(r.y) FROM r WHERE r.y IS NOT NULL",
+            "SELECT COUNT(q.y) FROM r q WHERE q.y IS NOT NULL",
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.verdicts(query), [("rule02", True, "rule02_sound_not_null")])
+
+        for query in (
+            "SELECT COUNT(y) FROM r",
+            "SELECT COUNT(y) FROM r WHERE y IS NOT NULL OR z = 2",
+            "SELECT COUNT(y) FROM r WHERE (y IS NOT NULL OR z = 2)",
+            "SELECT COUNT(y) FROM r WHERE z IS NOT NULL",
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.verdicts(query), [("rule02", False, "rule02_unsound_nullable")])
