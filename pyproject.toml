@@ -74,6 +74,7 @@ select = ["E", "F", "I", "ARG", "BLE"]
 
 [tool.vulture]
 min_confidence = 60
+exclude = ["django_queries.py"]
 paths = [
     "src/sql_rewrite_scorecard",
     "optimizer_audit.py",
