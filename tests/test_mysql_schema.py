@@ -24,7 +24,7 @@ DROP TABLE IF EXISTS `orders`;
 CREATE TABLE `orders` (
   `id` int NOT NULL AUTO_INCREMENT,
   `customer_id` int DEFAULT NULL,
-  `name` varchar(100) COLLATE utf8mb4_bin DEFAULT 'it\\'s fine',
+  `name` varchar(100) COLLATE utf8mb4_bin DEFAULT 'it\'s fine',
   `value` decimal(10,2) NOT NULL,
   PRIMARY KEY (`id`),
   KEY `customer_idx` (`customer_id`),
@@ -127,7 +127,7 @@ class MySQLSchemaTests(unittest.TestCase):
 
     def test_mysql_backslash_escaped_string_does_not_split_ddl(self) -> None:
         self.assertEqual(
-            flags(r"CREATE TABLE t (a int NOT NULL DEFAULT 'one\\'s; quoted', b int);"),
+            flags(r"CREATE TABLE t (a int NOT NULL DEFAULT 'one\'s; quoted', b int);"),
             {"a": 1, "b": 0},
         )
 
