@@ -112,6 +112,7 @@ class TestRule1PrefixNot(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertFalse(findings[0].allowed)
         self.assertIn('r.y is nullable', findings[0].reason)
+        self.assertEqual(findings[0].lean_theorem, 'rule01_unsound_guarded_nullable')
 
         # z is NOT NULL: allowed even though x can be NULL, and the rows agree.
         for x in ('x', 'dj.x', '(x)'):
@@ -120,6 +121,7 @@ class TestRule1PrefixNot(unittest.TestCase):
                 findings = scan_sql_text(self.conn, query, rules='rule01')
                 self.assertEqual(len(findings), 1)
                 self.assertTrue(findings[0].allowed, findings[0].reason)
+                self.assertEqual(findings[0].lean_theorem, 'rule01_sound_guarded')
                 self.assertEqual(fetch_rows(self.conn, query), [(None,), (1,), (3,)])
                 self.assertEqual(fetch_rows(self.conn, query), fetch_rows(self.conn, not_exists.format(col='z')))
 
