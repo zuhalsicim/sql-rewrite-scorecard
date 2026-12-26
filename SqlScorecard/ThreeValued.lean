@@ -64,6 +64,11 @@ def sqlNeq : Option Int → Option Int → SQLBool
   | some a, some b => if intEqBool a b then .f else .t
   | _,      _      => .u
 
+/-- SQL `x IS NOT NULL`. Never `UNKNOWN`. -/
+def sqlIsNotNull : Option Int → SQLBool
+  | some _ => .t
+  | none   => .f
+
 /-- Nullable strict less-than (`x < y`). -/
 def sqlLt : Option Int → Option Int → SQLBool
   | some a, some b => if a < b then .t else .f

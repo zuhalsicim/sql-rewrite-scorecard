@@ -228,6 +228,29 @@ def check_rule05_where(
     return findings
 
 
+def _nullable_list_column_reason(
+    conn: sqlite3.Connection,
+    items: list[list[Token]],
+    node: JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+) -> str | None:
+    for item in items:
+        ref = is_shadowed_bool_column(item, node, tables, columns) or parse_bare_column_ref(item)
+        if ref is None:
+            continue
+        info = inspect_column_nullability(conn, ref, node, tables, columns)
+        if info.error is not None:
+            return info.error
+        if info.is_null_extended or not info.is_not_null:
+            cause = "can be NULL after an outer join" if info.is_null_extended else "is nullable"
+            return (
+                f"Blocked: {info.label} {cause}. When it is NULL, "
+                "NOT IN evaluates to UNKNOWN or FALSE and WHERE drops that row."
+            )
+    return None
+
+
 def check_rule07_not_in_null_list(
     conn: sqlite3.Connection,
     branch_tokens: list[Token],
@@ -240,7 +263,7 @@ def check_rule07_not_in_null_list(
     line: int,
     stmt_sql: str,
 ) -> list[QueryFinding]:
-    """Check Rule 7: x NOT IN (..., NULL, ...) literal value lists containing NULL."""
+    """Check Rule 7: NOT IN lists with literal NULLs or potentially NULL columns."""
     findings: list[QueryFinding] = []
     idx = 0
     end = len(branch_tokens)
@@ -255,7 +278,9 @@ def check_rule07_not_in_null_list(
             inner_tokens = branch_tokens[idx + 3 : close_idx]
             if not is_subquery_tokens(inner_tokens):
                 items = split_top_level_commas(inner_tokens)
-                if any(is_null_literal(item) for item in items):
+                has_null = any(is_null_literal(item) for item in items)
+                column_reason = None if has_null else _nullable_list_column_reason(conn, items, node, tables, columns)
+                if has_null or column_reason:
                     lhs_ref = extract_lhs_column_ref(branch_tokens, idx)
                     if lhs_ref is not None:
                         info = inspect_column_nullability(conn, lhs_ref, node, tables, columns)
@@ -271,14 +296,16 @@ def check_rule07_not_in_null_list(
                             outer_column=lhs_label,
                             inner_column=list_label,
                             allowed=False,
-                            reason=(
+                            reason=column_reason or (
                                 f"Blocked: {lhs_label} NOT IN {list_label} contains NULL; "
                                 "under SQL three-valued logic, NOT IN with a NULL element evaluates to "
                                 "UNKNOWN or FALSE and drops every row."
                             ),
                             query=stmt_sql,
                             rule="rule07",
-                            lean_theorem="rule07_not_in_with_null_always_false",
+                            lean_theorem=(
+                                "rule07_not_in_with_null_always_false" if has_null else "rule07_unsound_nullable"
+                            ),
                         )
                     )
                 findings.extend(

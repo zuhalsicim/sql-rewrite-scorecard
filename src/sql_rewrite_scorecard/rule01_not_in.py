@@ -8,13 +8,15 @@ from __future__ import annotations
 import sqlite3
 
 from sql_rewrite_scorecard.ast_visitors import analyze_query_tokens, collect_not_in_sites, format_ref
-from sql_rewrite_scorecard.models import GateDecision, JoinNode, NotInSite
+from sql_rewrite_scorecard.models import ColumnRef, GateDecision, JoinNode, NotInSite
 from sql_rewrite_scorecard.nullability import (
     IDENT_RE,
+    binding_scope,
     column_collation,
     matches_source,
     notnull_flag,
     resolve_column_ref,
+    unverified_projection,
 )
 from sql_rewrite_scorecard.tokens import tokenize_sql
 
@@ -23,37 +25,38 @@ def _owning_scope(table: str, alias: str | None, scopes: tuple[JoinNode, ...]) -
     """Return the innermost query whose FROM clause names the table."""
     alias_key = alias.lower() if alias is not None else None
     for scope in scopes:
-        if any(matches_source(ref, table.lower(), alias_key) for ref in scope.sources):
+        if any(ref[1] is not None and matches_source(ref, table.lower(), alias_key) for ref in scope.sources):
             return scope
     return None
 
 
-def _check_total_row(
-    site: NotInSite,
-    outer_table: str,
-    outer_column: str,
-    outer_alias: str | None,
-    inner_table: str,
-    inner_alias: str | None,
+def _total_row_block(
+    outer_label: str, outer_scope: JoinNode | None, inner_scopes: list[JoinNode | None]
 ) -> GateDecision | None:
     """Return a blocking GateDecision if a total row can put NULL into either column."""
-    around = (site.outer_node, *site.enclosing)
-    outer_scope = _owning_scope(outer_table, outer_alias, around)
     if outer_scope is not None and outer_scope.total_row:
         return GateDecision(
             False,
-            f"Blocked: {outer_alias or outer_table}.{outer_column} is NULL in a total row of ROLLUP, CUBE or "
+            f"Blocked: {outer_label} is NULL in a total row of ROLLUP, CUBE or "
             "GROUPING SETS; NOT IN to NOT EXISTS is unsound under SQL three-valued logic.",
         )
-    for inner_node, _ in site.inner_branches:
-        inner_scope = _owning_scope(inner_table, inner_alias, (inner_node, *around))
-        if inner_scope is not None and inner_scope.total_row:
-            return GateDecision(
-                False,
-                "Blocked: the NOT IN subquery returns a total row of ROLLUP, CUBE or GROUPING SETS, where the key is "
-                "NULL; NOT IN to NOT EXISTS is unsound under SQL three-valued logic.",
-            )
+    if any(scope is not None and scope.total_row for scope in inner_scopes):
+        return GateDecision(
+            False,
+            "Blocked: the NOT IN subquery returns a total row of ROLLUP, CUBE or GROUPING SETS, where the key is "
+            "NULL; NOT IN to NOT EXISTS is unsound under SQL three-valued logic.",
+        )
     return None
+
+
+def _resolve_base_column(
+    ref: ColumnRef,
+    scope: JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+) -> tuple[str, str, str | None] | str:
+    """Resolve a column to a base table of the scope, or say why it may not be one."""
+    return unverified_projection(ref, scope, tables) or resolve_column_ref(ref, scope, tables, columns)
 
 
 def _check_query_outer_join(
@@ -128,7 +131,12 @@ def _check_query_outer_join(
             "NOT IN to NOT EXISTS is unsound under SQL three-valued logic.",
         )
     for site in collect_not_in_sites(tokens):
-        block = _check_total_row(site, outer_table, outer_column, outer_alias, inner_table, inner_alias)
+        around = (site.outer_node, *site.enclosing)
+        block = _total_row_block(
+            outer_label,
+            _owning_scope(outer_table, outer_alias, around),
+            [_owning_scope(inner_table, inner_alias, (node, *around)) for node, _ in site.inner_branches],
+        )
         if block is not None:
             return block
     return None
@@ -241,12 +249,16 @@ def evaluate_not_in_site(
                 "Blocked: could not resolve outer expression before NOT IN to a base table column.",
             ),
         )
-    outer_resolved = resolve_column_ref(site.lhs_ref, site.outer_node, tables, columns)
+    around = (site.outer_node, *site.enclosing)
+    outer_scope = binding_scope(site.lhs_ref, around)
+    total_row_block = _total_row_block(outer_label, outer_scope, [])
+    if total_row_block is not None:
+        return outer_label, inner_label, total_row_block
+    outer_resolved = _resolve_base_column(site.lhs_ref, outer_scope, tables, columns)
     if isinstance(outer_resolved, str):
         return outer_label, inner_label, GateDecision(False, outer_resolved)
     outer_table, outer_col, outer_alias = outer_resolved
     outer_label = f"{outer_alias or outer_table}.{outer_col}"
-    outer_scope = _owning_scope(outer_table, outer_alias, (site.outer_node, *site.enclosing)) or site.outer_node
 
     if not site.inner_branches:
         return (
@@ -267,18 +279,16 @@ def evaluate_not_in_site(
                     "Blocked: could not resolve NOT IN subquery projection to a single base table column.",
                 ),
             )
-        inner_resolved = resolve_column_ref(inner_ref, inner_node, tables, columns)
+        inner_scope = binding_scope(inner_ref, (inner_node, *around))
+        total_row_block = _total_row_block(outer_label, None, [inner_scope])
+        if total_row_block is not None:
+            return outer_label, format_ref(inner_ref), total_row_block
+        inner_resolved = _resolve_base_column(inner_ref, inner_scope, tables, columns)
         if isinstance(inner_resolved, str):
             return outer_label, format_ref(inner_ref), GateDecision(False, inner_resolved)
         inner_table, inner_col, inner_alias = inner_resolved
         cur_inner_label = f"{inner_alias or inner_table}.{inner_col}"
         resolved_inner_labels.append(cur_inner_label)
-        inner_scope = (
-            _owning_scope(inner_table, inner_alias, (inner_node, site.outer_node, *site.enclosing)) or inner_node
-        )
-        total_row_block = _check_total_row(site, outer_table, outer_col, outer_alias, inner_table, inner_alias)
-        if total_row_block is not None:
-            return outer_label, cur_inner_label, total_row_block
         try:
             if single_site:
                 decision = allow_not_in_to_not_exists(

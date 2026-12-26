@@ -78,6 +78,52 @@ theorem rule01_sound_not_null (xs ys : List Int) :
     · exact congrArg (List.cons (some x)) ih
 
 
+/-- Rule 1 with a guard: `NOT (x IN (...) AND x IS NOT NULL)`. -/
+def sqlNotInGuarded (x : Option Int) (ys : List (Option Int)) : SQLBool :=
+  kNot (kAnd (sqlIn x ys) (sqlIsNotNull x))
+
+def sqlFilterNotInGuarded (xs ys : List (Option Int)) : List (Option Int) :=
+  xs.filter (fun x => whereAccepts (sqlNotInGuarded x ys))
+
+/-- The guard does not help when the subquery contains `NULL`: rows `1` and `3` are still lost. -/
+theorem rule01_unsound_guarded_nullable :
+    sqlFilterNotInGuarded [some 1, some 2, some 3, none] [some 2, none] ≠
+    sqlFilterNotExists [some 1, some 2, some 3, none] [some 2, none] := by
+  decide
+
+private theorem sqlNotExists_none (ys : List (Option Int)) : sqlNotExists none ys = .t := by
+  have h : ys.any (fun y => whereAccepts (sqlEq none y)) = false := by
+    induction ys with
+    | nil => rfl
+    | cons y ys ih => exact ih
+  simp only [sqlNotExists, h]
+  rfl
+
+theorem rule01_pred_sound_guarded (x : Option Int) (ys : List Int) :
+    sqlNotInGuarded x (ys.map some) = sqlNotExists x (ys.map some) := by
+  cases x with
+  | none =>
+    rw [sqlNotExists_none]
+    simp only [sqlNotInGuarded, sqlIsNotNull]
+    cases (sqlIn none (ys.map some)) <;> rfl
+  | some v =>
+    rw [← rule01_pred_sound_not_null v ys]
+    simp only [sqlNotInGuarded, sqlNotIn, sqlIsNotNull]
+    cases (sqlIn (some v) (ys.map some)) <;> rfl
+
+/-- With the guard, Rule 1 is sound when the subquery column is `NOT NULL`, even if `x` is `NULL`. -/
+theorem rule01_sound_guarded (xs : List (Option Int)) (ys : List Int) :
+    sqlFilterNotInGuarded xs (ys.map some) = sqlFilterNotExists xs (ys.map some) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [sqlFilterNotInGuarded, sqlFilterNotExists, List.filter]
+    rw [rule01_pred_sound_guarded x ys]
+    cases (whereAccepts (sqlNotExists x (ys.map some)))
+    · exact ih
+    · exact congrArg (List.cons x) ih
+
+
 /- ## Rule 2: `COUNT(*)` to `COUNT(col)` -/
 
 theorem rule02_counterexample_star :

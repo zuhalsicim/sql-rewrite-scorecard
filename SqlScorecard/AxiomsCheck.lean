@@ -14,6 +14,8 @@ open SqlScorecard
 #print axioms rule01_unsound_nullable
 #print axioms rule01_unsound_outer_null
 #print axioms rule01_sound_not_null
+#print axioms rule01_unsound_guarded_nullable
+#print axioms rule01_sound_guarded
 
 #print axioms rule02_unsound_nullable
 #print axioms rule02_sound_not_null

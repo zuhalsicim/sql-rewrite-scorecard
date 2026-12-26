@@ -13,10 +13,12 @@ from sql_rewrite_scorecard.ast_visitors import format_ref, parse_bare_column_ref
 from sql_rewrite_scorecard.models import ColumnNullability, ColumnRef, JoinNode, SourceRef, Token
 from sql_rewrite_scorecard.postgres_ddl import load_postgres_schema
 from sql_rewrite_scorecard.tokens import (
+    find_matching_paren,
     format_tokens,
     is_null_literal,
     normalize_literal,
     split_sql_statements,
+    tokenize_sql,
     unwrap_parens,
 )
 
@@ -43,7 +45,9 @@ def notnull_flag(conn: sqlite3.Connection, table: str, column: str) -> int | Non
     target = column.lower()
     for name, notnull in rows:
         if str(name).lower() == target:
-            return int(notnull)
+            if int(notnull):
+                return 1
+            return 1 if _sqlite_check_forbids_null(conn, table, column) else 0
     return None
 
 
@@ -154,17 +158,6 @@ def resolve_column_ref(
             return actual_table, actual_col, alias_out
         if len(exact_matches) > 1:
             return f"Blocked: ambiguous table reference {qual}.{col}."
-        cte_matches = [tbl for tbl, _ in node.sources if tbl is not None and tbl in tables and col_key in columns[tbl]]
-        distinct_cte_tables = set(cte_matches)
-        if len(distinct_cte_tables) == 1:
-            tbl_key = next(iter(distinct_cte_tables))
-            return tables[tbl_key], columns[tbl_key][col_key], None
-        if len(distinct_cte_tables) > 1:
-            return f"Blocked: ambiguous column {qual}.{col} across CTE or derived sources."
-        if qual_key in tables:
-            actual_table = tables[qual_key]
-            actual_col = columns[qual_key].get(col_key, col)
-            return actual_table, actual_col, None
         return f"Blocked: could not resolve {qual}.{col} against loaded schema."
 
     base_sources = [(tbl, alias_name) for tbl, alias_name in node.sources if tbl is not None and tbl in tables]
@@ -194,6 +187,32 @@ def is_source_null_extended(node: JoinNode, table: str, alias: str | None) -> bo
     return any(matches_source(ref, table_key, alias_key) for ref in node.null_extended)
 
 
+def binding_scope(ref: ColumnRef, scopes: tuple[JoinNode, ...]) -> JoinNode:
+    """Return the innermost query that names the qualifier, or the innermost query of all.
+
+    Bind the qualifier before column lookup: a local column with the same
+    name must not hide a correlated reference to a null-extended table.
+    """
+    qual, _ = ref
+    if qual is not None:
+        for scope in scopes:
+            if any(alias == qual.lower() for _, alias in scope.sources):
+                return scope
+    return scopes[0]
+
+
+def unverified_projection(ref: ColumnRef, node: JoinNode, tables: dict[str, str]) -> str | None:
+    """Return why the column may come out of a CTE or derived table, or None if it is a base table's."""
+    qual, col = ref
+    if not any(tbl is None or tbl not in tables for tbl, _ in node.sources):
+        return None
+    if qual is None:
+        return f"Blocked: could not verify projection nullability of {col} across derived table or CTE."
+    if any(tbl is not None and tbl in tables and alias == qual.lower() for tbl, alias in node.sources):
+        return None
+    return f"Blocked: could not verify projection nullability of derived or CTE reference {qual}.{col}."
+
+
 def inspect_column_nullability(
     conn: sqlite3.Connection,
     ref: ColumnRef,
@@ -201,38 +220,20 @@ def inspect_column_nullability(
     tables: dict[str, str],
     columns: dict[str, dict[str, str]],
 ) -> ColumnNullability:
-    qual, col = ref
-    # Bind the qualifier before column lookup: a local column with the same
-    # name must not hide a correlated reference to a null-extended table.
-    if qual is not None and node.enclosing is not None:
-        scope: JoinNode | None = node
-        while scope is not None:
-            if any(alias == qual.lower() for _, alias in scope.sources):
-                node = scope
-                break
-            scope = scope.enclosing
-    has_non_base_source = any(tbl is None or tbl not in tables for tbl, _ in node.sources)
-    if qual is not None:
-        qual_key = qual.lower()
-        direct_base_matches = [
-            (tbl, alias_name)
-            for tbl, alias_name in node.sources
-            if tbl is not None and alias_name == qual_key and tbl in tables
-        ]
-        if not direct_base_matches and has_non_base_source:
-            return ColumnNullability(
-                label=format_ref(ref),
-                is_not_null=False,
-                is_null_extended=any(alias_name == qual_key for _, alias_name in node.null_extended),
-                error=f"Blocked: could not verify projection nullability of derived or CTE reference {qual}.{col}.",
-                resolved_key=None,
-            )
-    elif has_non_base_source:
+    qual, _ = ref
+    scopes = [node]
+    while scopes[-1].enclosing is not None:
+        scopes.append(scopes[-1].enclosing)
+    node = binding_scope(ref, tuple(scopes))
+    projection_error = unverified_projection(ref, node, tables)
+    if projection_error is not None:
         return ColumnNullability(
             label=format_ref(ref),
             is_not_null=False,
-            is_null_extended=bool(node.null_extended),
-            error=f"Blocked: could not verify projection nullability of {col} across derived table or CTE.",
+            is_null_extended=bool(node.null_extended)
+            if qual is None
+            else any(alias == qual.lower() for _, alias in node.null_extended),
+            error=projection_error,
             resolved_key=None,
         )
 
@@ -355,3 +356,61 @@ def classify_operand(
         key = f"{(ref[0] or '').lower()}.{ref[1].lower()}"
         return "UNRESOLVED_COL", key, info
     return "EXPR", format_tokens(unwrapped).lower(), None
+
+
+def _check_forbids_null(tokens: list[Token], column: str) -> bool:
+    depth = 0
+    for kind, val in tokens:
+        if (kind, val) == ("PUNCT", "("):
+            depth += 1
+        elif (kind, val) == ("PUNCT", ")"):
+            depth -= 1
+        elif depth == 0 and kind == "WORD" and val.upper() in {"OR", "BETWEEN", "CASE"}:
+            return False
+    conjuncts: list[list[Token]] = [[]]
+    depth = 0
+    for kind, val in tokens:
+        if (kind, val) == ("PUNCT", "("):
+            depth += 1
+        elif (kind, val) == ("PUNCT", ")"):
+            depth -= 1
+        if depth == 0 and kind == "WORD" and val.upper() == "AND":
+            conjuncts.append([])
+            continue
+        conjuncts[-1].append((kind, val))
+    target = [column.lower(), "is", "not", "null"]
+    for conjunct in conjuncts:
+        unwrapped = unwrap_parens(conjunct)
+        if (
+            len(unwrapped) == 4
+            and all(kind == "WORD" for kind, _ in unwrapped)
+            and [val.lower() for _, val in unwrapped] == target
+        ):
+            return True
+    return False
+
+
+def _sqlite_check_forbids_null(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    if conn.execute(
+        "SELECT 1 FROM sqlite_temp_master WHERE name COLLATE NOCASE = ?",
+        (table,),
+    ).fetchone():
+        return False
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name COLLATE NOCASE = ?",
+        (table,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return False
+    tokens = tokenize_sql(str(row[0]))
+    if [val.upper() for _, val in tokens[:3]] == ["CREATE", "VIRTUAL", "TABLE"]:
+        return False
+    for idx, (kind, val) in enumerate(tokens):
+        if kind != "WORD" or val.upper() != "CHECK":
+            continue
+        if idx + 1 >= len(tokens) or tokens[idx + 1] != ("PUNCT", "("):
+            continue
+        end = find_matching_paren(tokens, idx + 1)
+        if end is not None and _check_forbids_null(tokens[idx + 2 : end], column):
+            return True
+    return False
