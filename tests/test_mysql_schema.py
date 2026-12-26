@@ -61,6 +61,24 @@ class MySQLSchemaTests(unittest.TestCase):
             self.assertEqual(column_collation(conn, "orders", "name"), "UTF8MB4_BIN")
             self.assertEqual(column_collation(conn, "orders", "customer_id"), "UTF8MB4_UNICODE_CI")
 
+    def test_modify_preserves_table_default_collation(self) -> None:
+        with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+            load_mysql_schema(
+                conn,
+                "CREATE TABLE t (id int NOT NULL, label varchar(15)) COLLATE=utf8mb4_unicode_ci; "
+                "ALTER TABLE t MODIFY label varchar(30) NOT NULL;",
+            )
+            self.assertEqual(column_collation(conn, "t", "label"), "UTF8MB4_UNICODE_CI")
+
+    def test_unknown_per_column_charset_fails_closed(self) -> None:
+        self.assertIsNone(
+            flags("CREATE TABLE t (x varchar(20) CHARACTER SET latin1 NOT NULL);")
+        )
+        self.assertIsNone(
+            flags("CREATE TABLE t (x varchar(20) NOT NULL); "
+                  "ALTER TABLE t MODIFY x varchar(20) CHARACTER SET latin1 NOT NULL;")
+        )
+
     def test_inline_primary_key_and_mariadb_style(self) -> None:
         self.assertEqual(
             flags("CREATE TABLE t (id int PRIMARY KEY, note text, INDEX i (note)) ENGINE=Aria;"),
