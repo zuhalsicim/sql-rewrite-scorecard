@@ -1,5 +1,18 @@
 # SQL Rewrite Soundness Scorecard
 
+<p>
+  <a href="https://github.com/marketplace/actions/sql-3vl-rewrite-guard"><img src="https://img.shields.io/badge/GitHub%20Marketplace-SQL%203VL%20Rewrite%20Guard-blue?logo=github" alt="GitHub Marketplace"></a>
+  <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/releases/latest"><img src="https://img.shields.io/github/v/release/zuhalsicim/sql-rewrite-scorecard" alt="Latest Release"></a>
+  <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml"><img src="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/SqlScorecard/AxiomsCheck.lean"><img src="https://img.shields.io/badge/Lean_4.36.0-0_sorry-1B6B73.svg" alt="Lean 4.36.0, 0 sorry"></a>
+  <a href="https://doi.org/10.5281/zenodo.24952531"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24952531.svg" alt="DOI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-1B6B73.svg" alt="License: Apache-2.0"></a>
+</p>
+
+<p align="center">
+  <a href="https://zuhalsicimkaradavut.com/sql-null/"><img src="assets/sql-scorecard-og.png" alt="SQL Rewrite Soundness Scorecard: 10 rules proved in Lean 4, 8/10 sqlglot outer-join flips, wrong rows in Polars, sqlglot, and DataFusion, 16 LLMs tested" width="100%"></a>
+</p>
+
 Which SQL rewrites are safe when a column can be `NULL`? `NOT IN` becomes `NOT EXISTS`, `COUNT(col)` becomes
 `COUNT(*)`, the query still runs, and it returns other rows without an error. Of the ten common rewrites
 here, seven are unsafe until the schema or the query meets a condition, two always hold, and one holds only
@@ -21,13 +34,6 @@ in a `WHERE`.
 - **Install Python package:** `pip install sql-rewrite-scorecard`
 - **GitHub Marketplace Action:** `uses: zuhalsicim/sql-rewrite-scorecard@v1`
 - **Zenodo Archive:** [https://doi.org/10.5281/zenodo.24952531](https://doi.org/10.5281/zenodo.24952531)
-
-<p align="left">
-  <a href="https://github.com/marketplace/actions/sql-3vl-rewrite-guard"><img src="https://img.shields.io/badge/GitHub%20Marketplace-SQL%203VL%20Rewrite%20Guard-blue?logo=github" alt="GitHub Marketplace"></a>
-  <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml"><img src="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://doi.org/10.5281/zenodo.24952531"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24952531.svg" alt="DOI"></a>
-  <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/SqlScorecard/AxiomsCheck.lean"><img src="https://img.shields.io/badge/Lean_4.36.0-0_sorry-1B6B73.svg" alt="Lean 4.36.0, 0 sorry"></a>
-</p>
 
 ## Try It on Your Own Queries
 

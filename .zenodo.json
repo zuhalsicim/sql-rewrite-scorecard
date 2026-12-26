@@ -1,0 +1,30 @@
+{
+  "title": "SQL Rewrite Soundness Scorecard: Constructive Lean 4 Verification of 10 SQL Rewrites under Kleene Three-Valued Logic",
+  "upload_type": "software",
+  "license": "Apache-2.0",
+  "creators": [
+    {
+      "name": "Karadavut, Zuhal",
+      "orcid": "0009-0008-0228-3282"
+    }
+  ],
+  "keywords": [
+    "lean4",
+    "sql",
+    "formal-verification",
+    "kleene-three-valued-logic",
+    "query-optimization"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/",
+      "relation": "isDocumentedBy",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://zuhalsicimkaradavut.com/",
+      "relation": "isPartOf",
+      "scheme": "url"
+    }
+  ]
+}

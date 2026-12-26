@@ -13,10 +13,12 @@ from sql_rewrite_scorecard.ast_visitors import format_ref, parse_bare_column_ref
 from sql_rewrite_scorecard.models import ColumnNullability, ColumnRef, JoinNode, SourceRef, Token
 from sql_rewrite_scorecard.postgres_ddl import load_postgres_schema
 from sql_rewrite_scorecard.tokens import (
+    find_matching_paren,
     format_tokens,
     is_null_literal,
     normalize_literal,
     split_sql_statements,
+    tokenize_sql,
     unwrap_parens,
 )
 
@@ -43,7 +45,9 @@ def notnull_flag(conn: sqlite3.Connection, table: str, column: str) -> int | Non
     target = column.lower()
     for name, notnull in rows:
         if str(name).lower() == target:
-            return int(notnull)
+            if int(notnull):
+                return 1
+            return 1 if _sqlite_check_forbids_null(conn, table, column) else 0
     return None
 
 
@@ -352,3 +356,61 @@ def classify_operand(
         key = f"{(ref[0] or '').lower()}.{ref[1].lower()}"
         return "UNRESOLVED_COL", key, info
     return "EXPR", format_tokens(unwrapped).lower(), None
+
+
+def _check_forbids_null(tokens: list[Token], column: str) -> bool:
+    depth = 0
+    for kind, val in tokens:
+        if (kind, val) == ("PUNCT", "("):
+            depth += 1
+        elif (kind, val) == ("PUNCT", ")"):
+            depth -= 1
+        elif depth == 0 and kind == "WORD" and val.upper() in {"OR", "BETWEEN", "CASE"}:
+            return False
+    conjuncts: list[list[Token]] = [[]]
+    depth = 0
+    for kind, val in tokens:
+        if (kind, val) == ("PUNCT", "("):
+            depth += 1
+        elif (kind, val) == ("PUNCT", ")"):
+            depth -= 1
+        if depth == 0 and kind == "WORD" and val.upper() == "AND":
+            conjuncts.append([])
+            continue
+        conjuncts[-1].append((kind, val))
+    target = [column.lower(), "is", "not", "null"]
+    for conjunct in conjuncts:
+        unwrapped = unwrap_parens(conjunct)
+        if (
+            len(unwrapped) == 4
+            and all(kind == "WORD" for kind, _ in unwrapped)
+            and [val.lower() for _, val in unwrapped] == target
+        ):
+            return True
+    return False
+
+
+def _sqlite_check_forbids_null(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    if conn.execute(
+        "SELECT 1 FROM sqlite_temp_master WHERE name COLLATE NOCASE = ?",
+        (table,),
+    ).fetchone():
+        return False
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name COLLATE NOCASE = ?",
+        (table,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return False
+    tokens = tokenize_sql(str(row[0]))
+    if [val.upper() for _, val in tokens[:3]] == ["CREATE", "VIRTUAL", "TABLE"]:
+        return False
+    for idx, (kind, val) in enumerate(tokens):
+        if kind != "WORD" or val.upper() != "CHECK":
+            continue
+        if idx + 1 >= len(tokens) or tokens[idx + 1] != ("PUNCT", "("):
+            continue
+        end = find_matching_paren(tokens, idx + 1)
+        if end is not None and _check_forbids_null(tokens[idx + 2 : end], column):
+            return True
+    return False
