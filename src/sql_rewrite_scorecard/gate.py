@@ -205,7 +205,7 @@ def scan_sql_text(
                         reason=decision.reason,
                         query=stmt_sql,
                         rule="rule01",
-                        lean_theorem=rule01_theorem(outer_label, inner_label, decision),
+                        lean_theorem=rule01_theorem(outer_label, inner_label, decision, guarded=site.lhs_guarded),
                     )
                 )
         if extra_rules:

@@ -370,10 +370,16 @@ def evaluate_not_in_site(
     return outer_label, ", ".join(resolved_inner_labels), last_decision
 
 
-def rule01_theorem(outer_label: str, inner_label: str, decision: GateDecision) -> str:
+def rule01_theorem(outer_label: str, inner_label: str, decision: GateDecision, *, guarded: bool = False) -> str:
+    """Name the Lean theorem behind a decision.
+
+    guarded is for NOT (x IN (...) AND x IS NOT NULL), proved separately because x may be NULL there.
+    """
     if decision.allowed:
-        return "rule01_sound_not_null"
+        return "rule01_sound_guarded" if guarded else "rule01_sound_not_null"
     reason = decision.reason
+    if guarded and "is nullable;" in reason:  # only the subquery column is checked then
+        return "rule01_unsound_guarded_nullable"
     if "collation" in reason.lower():
         return ""
     if "can be null-extended by an outer join;" in reason:
