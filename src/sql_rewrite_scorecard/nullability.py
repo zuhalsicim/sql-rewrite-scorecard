@@ -11,6 +11,7 @@ from pathlib import Path
 
 from sql_rewrite_scorecard.ast_visitors import format_ref, parse_bare_column_ref
 from sql_rewrite_scorecard.models import ColumnNullability, ColumnRef, JoinNode, SourceRef, Token
+from sql_rewrite_scorecard.mysql_ddl import load_mysql_schema
 from sql_rewrite_scorecard.postgres_ddl import load_postgres_schema
 from sql_rewrite_scorecard.tokens import (
     find_matching_paren,
@@ -24,7 +25,7 @@ from sql_rewrite_scorecard.tokens import (
 
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 COLL_ENC_RE = re.compile(r"-(?:8|16le|16be)$", re.IGNORECASE)
-SCHEMA_DIALECTS = ("sqlite", "postgres")
+SCHEMA_DIALECTS = ("sqlite", "postgres", "mysql")
 FORBIDDEN_SCHEMA_ACTIONS = frozenset(
     {
         sqlite3.SQLITE_ATTACH,
@@ -90,6 +91,14 @@ def load_schema_connection(schema_path: Path, dialect: str = "sqlite") -> sqlite
         except (sqlite3.Error, ValueError) as exc:
             conn.close()
             raise ValueError(f"Failed to read PostgreSQL schema {schema_path}: {exc}") from exc
+        return conn
+    if dialect == "mysql":
+        conn = sqlite3.connect(":memory:")
+        try:
+            load_mysql_schema(conn, schema_sql)
+        except (sqlite3.Error, ValueError) as exc:
+            conn.close()
+            raise ValueError(f"Failed to read MySQL/MariaDB schema {schema_path}: {exc}") from exc
         return conn
     statements = split_sql_statements(schema_sql)
     conn = sqlite3.connect(":memory:")
