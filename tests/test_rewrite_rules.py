@@ -98,6 +98,52 @@ class TestRewriteRules(unittest.TestCase):
         finally:
             conn.close()
     
+    def test_rule04_negated_equality_complement(self) -> None:
+        conn = multi_rule_schema_conn()
+        try:
+            # Negated equality on a NOT NULL column is a safe complement.
+            for negated in ("NOT m.x = 5", "NOT (m.x = 5)"):
+                sql = f"SELECT m.x FROM m WHERE m.x = 5 OR {negated}"
+                with self.subTest(sql=sql):
+                    findings = scan_sql_text(conn, sql, rules="rule04")
+                    self.assertEqual(len(findings), 1, sql)
+                    self.assertTrue(findings[0].allowed, sql)
+                    self.assertEqual(
+                        findings[0].lean_theorem,
+                        "rule04_sound_not_null",
+                        sql,
+                    )
+
+            # The same expression on a nullable column must be blocked.
+            nullable = scan_sql_text(
+                conn,
+                "SELECT x FROM nullable_t WHERE x = 5 OR NOT x = 5",
+                rules="rule04",
+            )
+            self.assertEqual(len(nullable), 1)
+            self.assertFalse(nullable[0].allowed)
+            self.assertEqual(nullable[0].rule, "rule04")
+            self.assertEqual(
+                nullable[0].lean_theorem,
+                "rule04_unsound_nullable",
+            )
+
+            # Different comparison values are an ordinary filter, not a pair.
+            different = scan_sql_text(
+                conn,
+                "SELECT m.x FROM m WHERE m.x = 5 OR NOT m.x = 4",
+                rules="rule04",
+            )
+            self.assertEqual(different, [])
+
+            # SQL three-valued logic: UNKNOWN remains UNKNOWN under NOT.
+            null_result = conn.execute(
+                "SELECT NULL = 5 OR NOT NULL = 5"
+            ).fetchone()[0]
+            self.assertIsNone(null_result)
+        finally:
+            conn.close()
+
     def test_rule04_ordering_complement_pairs(self) -> None:
         conn = multi_rule_schema_conn()
         try:

@@ -18,6 +18,7 @@ from sql_rewrite_scorecard.nullability import (
 from sql_rewrite_scorecard.tokens import (
     collect_atomic_predicates,
     format_tokens,
+    is_word,
     parse_simple_comparison,
     split_top_level_bool,
     strip_leading_not,
@@ -91,13 +92,44 @@ def check_rule04_expr(
             "<": ("lt_ge", True),
             ">=": ("lt_ge", False),
         }
+        _NEGATED_OP = {
+            "=": "<>",
+            "<>": "=",
+            "!=": "=",
+            "<": ">=",
+            "<=": ">",
+            ">": "<=",
+            ">=": "<",
+        }
         buckets: dict[tuple[str, _PairKey], tuple[list[_ClassifiedComp], list[_ClassifiedComp]]] = {}
         pair_order: list[tuple[str, _PairKey]] = []
         for part in or_parts:
-            comp = parse_simple_comparison(part)
-            if comp is None or comp[1] not in _COMPLEMENT_PAIR:
+            candidate = unwrap_parens(part)
+            negated = False
+
+            # SQL NOT preserves UNKNOWN, so normalise it to the
+            # complementary comparison operator, not by dropping NOT.
+            while is_word(candidate, 0, "NOT"):
+                negated = not negated
+                candidate = unwrap_parens(candidate[1:])
+
+            # Do not mistake a compound AND/OR expression for one comparison.
+            if (
+                len(split_top_level_bool(candidate, "AND")) > 1
+                or len(split_top_level_bool(candidate, "OR")) > 1
+            ):
                 continue
+
+            comp = parse_simple_comparison(candidate)
+            if comp is None:
+                continue
+
             lhs, op, rhs = comp
+            if negated:
+                op = _NEGATED_OP.get(op, "")
+
+            if op not in _COMPLEMENT_PAIR:
+                continue
             k_a = classify_operand(lhs, conn, node, tables, columns)
             k_b = classify_operand(rhs, conn, node, tables, columns)
             key_a = (k_a[0], k_a[1])
