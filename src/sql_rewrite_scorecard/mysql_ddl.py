@@ -82,6 +82,22 @@ def _collation(tokens: list[Token]) -> str | None:
     return None
 
 
+def _explicit_charset(tokens: list[Token]) -> bool:
+    """An explicit per-column charset without COLLATE has an unverified default collation."""
+    depth = 0
+    for i in range(len(tokens)):
+        if is_punct(tokens, i, "("):
+            depth += 1
+        elif is_punct(tokens, i, ")"):
+            depth -= 1
+        elif depth == 0 and (
+            is_word(tokens, i, "CHARSET")
+            or (is_word(tokens, i, "CHARACTER") and is_word(tokens, i + 1, "SET"))
+        ):
+            return True
+    return False
+
+
 def _not_null(tokens: list[Token]) -> bool:
     depth = 0
     for i, token in enumerate(tokens):
@@ -104,6 +120,7 @@ class MySQLTable:
     columns: dict[str, Column] = field(default_factory=dict)
     declared_not_null: set[str] = field(default_factory=set)
     primary_key: set[str] = field(default_factory=set)
+    default_collation: str = MYSQL_DEFAULT_COLLATION
     readable: bool = True
 
     def refresh(self) -> None:
@@ -172,10 +189,10 @@ class MySQLSchema:
             tail = tokens[close + 1 :]
             if any(is_word(tail, i, "AS", "SELECT", "LIKE") for i in range(len(tail))):
                 raise ValueError("unsupported CREATE TABLE variant")
-            table_default = _collation(tail)
+            table.default_collation = _collation(tail) or MYSQL_DEFAULT_COLLATION
             for column in table.columns.values():
                 if column.collation is None:
-                    column.collation = table_default or MYSQL_DEFAULT_COLLATION
+                    column.collation = table.default_collation
             if not table.columns or not table.primary_key.issubset(table.columns):
                 raise ValueError("missing columns in PRIMARY KEY")
             table.refresh()
@@ -190,7 +207,10 @@ class MySQLSchema:
         if key in table.columns:
             raise ValueError("duplicate column")
         rest = item[1:]
-        table.columns[key] = Column(name, collation=_collation(rest))
+        collate = _collation(rest)
+        if collate is None and _explicit_charset(rest):
+            raise ValueError("unverified per-column charset collation")
+        table.columns[key] = Column(name, collation=collate)
         if _not_null(rest):
             table.declared_not_null.add(key)
         if any(is_word(rest, i, "PRIMARY") and is_word(rest, i + 1, "KEY") for i in range(len(rest))):
@@ -240,7 +260,10 @@ class MySQLSchema:
                     column = changed.columns.pop(old)
                     column.name = new_name
                     # MODIFY/CHANGE replaces the column definition; missing NOT NULL means nullable.
-                    column.collation = _collation(rest) or MYSQL_DEFAULT_COLLATION
+                    collate = _collation(rest)
+                    if collate is None and _explicit_charset(rest):
+                        raise ValueError("unverified per-column charset collation")
+                    column.collation = collate or changed.default_collation
                     changed.columns[new] = column
                     changed.declared_not_null.discard(old)
                     if _not_null(rest):
