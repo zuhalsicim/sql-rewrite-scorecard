@@ -24,7 +24,12 @@ from sql_rewrite_scorecard import (
     scan_sql_text,
 )
 from sql_rewrite_scorecard.ast_visitors import analyze_query_tokens, collect_not_in_sites
-from sql_rewrite_scorecard.nullability import column_collation, inspect_column_nullability, load_schema_catalog
+from sql_rewrite_scorecard.nullability import (
+    column_collation,
+    inspect_column_nullability,
+    load_schema_catalog,
+    notnull_flag,
+)
 from sql_rewrite_scorecard.tokens import split_sql_statements, tokenize_sql
 from tests._helpers import load_db
 
@@ -122,6 +127,74 @@ class TestAstVisitorsAndNullability(unittest.TestCase):
 
             nullable = inspect_column_nullability(conn, ("m", "note"), node, tables, columns)
             self.assertFalse(nullable.is_not_null)
+        finally:
+            conn.close()
+
+
+    def test_sqlite_check_is_not_null_forbids_null(self) -> None:
+        conn = load_db(
+            [
+                "CREATE TABLE c (y INT, CHECK (y IS NOT NULL));",
+                "CREATE TABLE positive (y INT, CHECK (y > 0));",
+                "CREATE TABLE joined (y INT, CHECK (y > 0 AND (y IS NOT NULL)));",
+                "CREATE TABLE either (y INT, CHECK (y IS NOT NULL OR y > 0));",
+                "CREATE TABLE or_case (y INT, z INT, CHECK (z > 0 OR z < 5 AND y IS NOT NULL));",
+                "CREATE TABLE between_case (y INT, z INT, CHECK (z BETWEEN 1 AND y IS NOT NULL));",
+            ]
+        )
+        try:
+            self.assertEqual(notnull_flag(conn, "c", "y"), 1)
+            self.assertEqual(notnull_flag(conn, "positive", "y"), 0)
+            self.assertEqual(notnull_flag(conn, "joined", "y"), 1)
+            self.assertEqual(notnull_flag(conn, "either", "y"), 0)
+            self.assertEqual(notnull_flag(conn, "or_case", "y"), 0)
+            self.assertEqual(notnull_flag(conn, "between_case", "y"), 0)
+        finally:
+            conn.close()
+
+
+    def test_sqlite_check_quoted_paren_names_stay_nullable(self) -> None:
+        conn = load_db(
+            [
+                "CREATE TABLE t (y INT, \"(\" INT, \")\" INT, "
+                "CHECK (\"(\" = 0 OR \")\" = 1 AND y IS NOT NULL));"
+            ]
+        )
+        try:
+            self.assertEqual(notnull_flag(conn, "t", "y"), 0)
+        finally:
+            conn.close()
+
+    def test_sqlite_temp_table_hides_main_check(self) -> None:
+        conn = load_db(
+            [
+                "CREATE TABLE t (y INT CHECK (y IS NOT NULL));",
+                "CREATE TEMP TABLE t (y INT);",
+            ]
+        )
+        try:
+            self.assertEqual(notnull_flag(conn, "t", "y"), 0)
+        finally:
+            conn.close()
+
+    def test_sqlite_temp_view_hides_main_check(self) -> None:
+        conn = load_db(
+            [
+                "CREATE TABLE t (y INT CHECK (y IS NOT NULL));",
+                "CREATE TEMP VIEW t AS SELECT 1 AS y;",
+            ]
+        )
+        try:
+            self.assertEqual(notnull_flag(conn, "t", "y"), 0)
+        finally:
+            conn.close()
+
+    def test_sqlite_virtual_table_check_stays_nullable(self) -> None:
+        conn = load_db(
+            ["CREATE VIRTUAL TABLE t USING rtree(id, lo, hi, +y CHECK(y IS NOT NULL));"]
+        )
+        try:
+            self.assertEqual(notnull_flag(conn, "t", "y"), 0)
         finally:
             conn.close()
 

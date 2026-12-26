@@ -19,7 +19,8 @@ SUPPORTED_RULES: tuple[str, ...] = (
 SUPPORTED_RULE_SET: frozenset[str] = frozenset(SUPPORTED_RULES)
 
 Token = tuple[str, str]
-SourceRef = tuple[str | None, str]
+# (table, name). A CTE or derived table has no table, and the tables inside it have no name.
+SourceRef = tuple[str | None, str | None]
 ColumnRef = tuple[str | None, str]
 
 

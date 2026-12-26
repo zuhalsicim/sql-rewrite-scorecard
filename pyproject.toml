@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sql-rewrite-scorecard"
-version = "1.4.0"
+version = "1.4.1"
 description = "Finds SQL rewrites that change rows when a column is NULL, such as NOT IN to NOT EXISTS. Reads SQLite and PostgreSQL schemas. Rules proved in Lean 4."
 readme = "README.md"
 requires-python = ">=3.11"

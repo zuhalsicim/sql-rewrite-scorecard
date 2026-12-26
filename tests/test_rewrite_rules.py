@@ -235,6 +235,41 @@ class TestRewriteRules(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_rule07_nullable_list_column_can_drop_a_row(self) -> None:
+        conn = load_db([
+            "CREATE TABLE l (id INT NOT NULL, x INT NOT NULL, n INT)",
+            "INSERT INTO l VALUES (1, 1, 5), (2, 2, NULL)",
+        ])
+        try:
+            original = "SELECT id FROM l WHERE x NOT IN (7) ORDER BY id"
+            changed = "SELECT id FROM l WHERE x NOT IN (7, n) ORDER BY id"
+            self.assertEqual(fetch_rows(conn, original), [(1,), (2,)])
+            self.assertEqual(fetch_rows(conn, changed), [(1,)])
+            self.assertEqual(scan_sql_text(conn, original), [])
+            finding, = scan_sql_text(conn, changed)
+            self.assertFalse(finding.allowed)
+            self.assertEqual(finding.rule, "rule07")
+            self.assertEqual(finding.lean_theorem, "rule07_unsound_nullable")
+            self.assertIn("l.n", finding.reason)
+            self.assertNotIn("every row", finding.reason)
+        finally:
+            conn.close()
+
+    def test_rule07_list_column_respects_outer_joins(self) -> None:
+        conn = multi_rule_schema_conn()
+        try:
+            sql = "SELECT s.id FROM s {} JOIN m AS b ON s.id = b.id WHERE s.id NOT IN (7, (b.x))"
+            self.assertEqual(scan_sql_text(conn, sql.format("INNER"), rules="rule07"), [])
+            finding, = scan_sql_text(conn, sql.format("LEFT"), rules="rule07")
+            self.assertFalse(finding.allowed)
+            self.assertIn("b.x", finding.reason)
+            self.assertIn("outer join", finding.reason)
+            mixed = "SELECT m.x FROM m WHERE m.x NOT IN (m.note, NULL)"
+            literal, = scan_sql_text(conn, mixed)
+            self.assertEqual(literal.lean_theorem, "rule07_not_in_with_null_always_false")
+        finally:
+            conn.close()
+
     def test_rule10_self_equality_sound_nullable_outer_join_and_non_matches(self) -> None:
         conn = multi_rule_schema_conn()
         try:

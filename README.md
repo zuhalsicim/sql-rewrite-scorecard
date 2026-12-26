@@ -1,38 +1,44 @@
 # SQL Rewrite Soundness Scorecard
 
+<p>
+  <a href="https://github.com/marketplace/actions/sql-3vl-rewrite-guard"><img src="https://img.shields.io/badge/GitHub%20Marketplace-SQL%203VL%20Rewrite%20Guard-blue?logo=github" alt="GitHub Marketplace"></a>
+  <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/releases/latest"><img src="https://img.shields.io/github/v/release/zuhalsicim/sql-rewrite-scorecard" alt="Latest Release"></a>
+  <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml"><img src="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/SqlScorecard/AxiomsCheck.lean"><img src="https://img.shields.io/badge/Lean_4.36.0-0_sorry-1B6B73.svg" alt="Lean 4.36.0, 0 sorry"></a>
+  <a href="https://doi.org/10.5281/zenodo.24952531"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24952531.svg" alt="DOI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-1B6B73.svg" alt="License: Apache-2.0"></a>
+</p>
+
+<p align="center">
+  <a href="https://zuhalsicimkaradavut.com/sql-null/"><img src="assets/sql-scorecard-og.png" alt="SQL Rewrite Soundness Scorecard: 10 rules proved in Lean 4, 8/10 sqlglot outer-join flips, wrong rows in Polars, sqlglot, and DataFusion, 16 LLMs tested" width="100%"></a>
+</p>
+
 Which SQL rewrites are safe when a column can be `NULL`? `NOT IN` becomes `NOT EXISTS`, `COUNT(col)` becomes
 `COUNT(*)`, the query still runs, and it returns other rows without an error. Of the ten common rewrites
 here, seven are unsafe until the schema or the query meets a condition, two always hold, and one holds only
 in a `WHERE`.
 
-- **Proved.** Each of the ten is proved in Lean 4, the unsafe ones with a counterexample ([SCORECARD.md](SCORECARD.md)).
+- **Proved.** Each of the ten is proved in Lean 4, the unsafe ones with a counterexample ([SCORECARD.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/SCORECARD.md)).
 - **Checked before merge.** A Python package without dependencies, a pre-commit hook and a GitHub Action read your queries against your SQLite or PostgreSQL schema and block the unsafe ones.
-- **Tried on real engines.** Random queries on five SQL engines found wrong rows in Polars, sqlglot and DataFusion ([engines](engines/README.md)).
-- **Asked of 16 language models.** The strongest made no mistake. GPT-5.4 nano called 16 of 57 unsafe rewrites safe, and one model found an error in the answer key ([study](study/README.md)).
+- **Tried on real engines.** Random queries on five SQL engines found wrong rows in Polars, sqlglot and DataFusion ([engines](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/engines/README.md)).
+- **Asked of 16 language models.** The strongest made no mistake. GPT-5.4 nano called 16 of 57 unsafe rewrites safe, and one model found an error in the answer key ([study](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/study/README.md)).
 
 <p align="center">
   <a href="https://zuhalsicimkaradavut.com/sql-null/">
-    <img src="assets/overview.svg" alt="sql-rewrite-scorecard overview diagram" width="100%">
+    <img src="https://raw.githubusercontent.com/zuhalsicim/sql-rewrite-scorecard/main/assets/overview.svg" alt="sql-rewrite-scorecard overview diagram" width="100%">
   </a>
 </p>
 
 - **Try it in your browser:** [paste a schema and your queries](https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/), nothing to install and nothing sent anywhere
-- **Interactive SQL 3VL Lab:** [https://zuhalsicimkaradavut.com/sql-null/](https://zuhalsicimkaradavut.com/sql-null/) · **10-rule table:** [SCORECARD.md](SCORECARD.md) · **Engine & optimizer audit:** [OPTIMIZER_AUDIT.md](OPTIMIZER_AUDIT.md)
-- **Install Python package:** `pip install https://github.com/zuhalsicim/sql-rewrite-scorecard/releases/download/v1.4.0/sql_rewrite_scorecard-1.4.0-py3-none-any.whl`
+- **Interactive SQL 3VL Lab:** [https://zuhalsicimkaradavut.com/sql-null/](https://zuhalsicimkaradavut.com/sql-null/) · **10-rule table:** [SCORECARD.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/SCORECARD.md) · **Engine & optimizer audit:** [OPTIMIZER_AUDIT.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/OPTIMIZER_AUDIT.md)
+- **Install Python package:** `pip install sql-rewrite-scorecard`
 - **GitHub Marketplace Action:** `uses: zuhalsicim/sql-rewrite-scorecard@v1`
 - **Zenodo Archive:** [https://doi.org/10.5281/zenodo.24952531](https://doi.org/10.5281/zenodo.24952531)
-
-<p align="left">
-  <a href="https://github.com/marketplace/actions/sql-3vl-rewrite-guard"><img src="https://img.shields.io/badge/GitHub%20Marketplace-SQL%203VL%20Rewrite%20Guard-blue?logo=github" alt="GitHub Marketplace"></a>
-  <a href="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml"><img src="https://github.com/zuhalsicim/sql-rewrite-scorecard/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://doi.org/10.5281/zenodo.24952531"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24952531.svg" alt="DOI"></a>
-  <a href="SqlScorecard/AxiomsCheck.lean"><img src="https://img.shields.io/badge/Lean_4.36.0-0_sorry-1B6B73.svg" alt="Lean 4.36.0, 0 sorry"></a>
-</p>
 
 ## Try It on Your Own Queries
 
 ```sh
-pip install https://github.com/zuhalsicim/sql-rewrite-scorecard/releases/download/v1.4.0/sql_rewrite_scorecard-1.4.0-py3-none-any.whl
+pip install sql-rewrite-scorecard
 pg_dump --schema-only mydb > schema.sql
 sql-rewrite-gate --schema schema.sql --dialect postgres --sql-file queries/
 ```
@@ -44,7 +50,7 @@ nullable; NOT IN to NOT EXISTS is unsound under SQL three-valued logic. [rule01_
 
 Leave out `--dialect postgres` when the schema is written for SQLite. The PostgreSQL reader was compared with PostgreSQL 19 on the public schemas of eight projects, GitLab and Discourse among them. 22,536 columns were compared and all had the same `NOT NULL`.
 
-Missing a rule or a database? [These tasks](https://github.com/zuhalsicim/sql-rewrite-scorecard/labels/good%20first%20issue) are small and need no Lean to start. [CONTRIBUTING.md](CONTRIBUTING.md) shows the first steps.
+Missing a rule or a database? [These tasks](https://github.com/zuhalsicim/sql-rewrite-scorecard/labels/good%20first%20issue) are small and need no Lean to start. [CONTRIBUTING.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/CONTRIBUTING.md) shows the first steps.
 
 ## What You Can Use It For
 
@@ -92,7 +98,7 @@ Run `python examples/quickstart.py` for a self-contained walkthrough across five
 
 ```yaml
 - repo: https://github.com/zuhalsicim/sql-rewrite-scorecard
-  rev: v1.4.0
+  rev: v1.4.1
   hooks:
     - id: sql-rewrite-gate
       files: ^queries/
@@ -109,7 +115,7 @@ Run `python examples/quickstart.py` for a self-contained walkthrough across five
 
 ## Empirical Engine and Optimizer Audit
 
-Full tables and reproducible queries are in [OPTIMIZER_AUDIT.md](OPTIMIZER_AUDIT.md), backed by `sql-optimizer-audit` ([optimizer_audit.py](optimizer_audit.py)) and [results/optimizer_audit.json](results/optimizer_audit.json).
+Full tables and reproducible queries are in [OPTIMIZER_AUDIT.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/OPTIMIZER_AUDIT.md), backed by `sql-optimizer-audit` ([optimizer_audit.py](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/optimizer_audit.py)) and [results/optimizer_audit.json](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/results/optimizer_audit.json).
 
 - **SQLite3 3.54.1 and DuckDB 2.0.1 match the Lean 4 Kleene 3VL theorems 10/10:** Every counterexample diverges as predicted, every gated theorem matches once its constraint holds, and Rule 6 exhibits the exact `WHERE` vs raw 3VL `SELECT` split.
 - **`sqlglot 30.38.0` preserves semantics 10/10 on the standalone rules under nullable schemas:** Its passes guard `NOT IN (SELECT ...)`, `LEFT JOIN ... WHERE`, `IN`/`NOT IN` with `NULL`, `COALESCE` arithmetic, and self-equality.
@@ -117,11 +123,11 @@ Full tables and reproducible queries are in [OPTIMIZER_AUDIT.md](OPTIMIZER_AUDIT
 
 ### Which engines get it wrong today?
 
-[engines/](engines/README.md) gives the same random questions about `NULL` to five engines and shrinks every disagreement to a few rows. DuckDB and SQLite never disagreed. Polars 2.2.0 returns wrong rows in two cases, one of them without any SQL.
+[engines/](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/engines/README.md) gives the same random questions about `NULL` to five engines and shrinks every disagreement to a few rows. DuckDB and SQLite never disagreed. Polars 2.2.0 returns wrong rows in two cases, one of them without any SQL.
 
 ## Scorecard Summary
 
-Full 10-rule verdicts, counterexamples, and Lean theorem names are in [SCORECARD.md](SCORECARD.md).
+Full 10-rule verdicts, counterexamples, and Lean theorem names are in [SCORECARD.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/SCORECARD.md).
 
 - **2 rules are universally sound in full three-valued logic:** Rule 3 (`x <> c` to `NOT (x = c)`) and Rule 8 (`x BETWEEN a AND b` to `NOT (x < a OR x > b)`).
 - **1 rule is sound only in positive `WHERE` position:** Rule 6 (`WHERE x IN (a, NULL)` to `WHERE x = a`), because `WHERE` drops both `FALSE` and `UNKNOWN`. Outside `WHERE` (for example under `NOT`), the three-valued results diverge, which causes Rule 7 to fail.
@@ -135,7 +141,7 @@ Full 10-rule verdicts, counterexamples, and Lean theorem names are in [SCORECARD
 | `rule02` | `COUNT(col)` vs `COUNT(*)` | Column is nullable, null-extended by an outer join, `NULL`, or an unverified expression. | `rule02_unsound_nullable`, `rule02_sound_not_null` |
 | `rule04` | `WHERE x = c OR x <> c` (or `!=`) | Either operand is nullable, null-extended by an outer join, `NULL`, or swapped with mismatched collations. | `rule04_unsound_nullable`, `rule04_sound_not_null` |
 | `rule05` | `OUTER JOIN ... WHERE r.col <op> ...` | `WHERE` filters a null-producing outer-join column with `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `LIKE`, or `BETWEEN` (excluding `IS NULL` and `IS NOT NULL`). | `rule05_unsound_outer_join` |
-| `rule07` | `x NOT IN (..., NULL, ...)` | Always blocked because a `NULL` in a `NOT IN` list drops every row. | `rule07_not_in_with_null_always_false`, `rule07_unsound_nullable` |
+| `rule07` | `x NOT IN (a, b, ...)` | A literal `NULL` drops every row. A nullable list column, including one made nullable by an outer join, drops rows where its value is `NULL`. | `rule07_not_in_with_null_always_false`, `rule07_unsound_nullable` |
 | `rule10` | `WHERE x = x` | Column `x` is nullable or null-extended by an outer join. | `rule10_unsound_nullable`, `rule10_sound_not_null` |
 
 ### Action Inputs and Outputs
@@ -153,13 +159,13 @@ Outputs: `status` (`passed` or `blocked`), `passed` (`"true"` or `"false"`), `ch
 
 ## Can a Language Model Do This?
 
-[study/](study/README.md) asks 16 models whether two queries always return the same rows, and runs every example they claim. The strongest models made no mistake. GPT-5.4 nano called 16 of 57 unsafe rewrites safe. One model proved an entry of the answer key wrong.
+[study/](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/study/README.md) asks 16 models whether two queries always return the same rows, and runs every example they claim. The strongest models made no mistake. GPT-5.4 nano called 16 of 57 unsafe rewrites safe. One model proved an entry of the answer key wrong.
 
 ## Architecture, Scope, and Limits
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the subsystem diagram and extension guide.
+See [ARCHITECTURE.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/ARCHITECTURE.md) for the subsystem diagram and extension guide.
 
-- **What is formalized:** [SqlScorecard/ThreeValued.lean](SqlScorecard/ThreeValued.lean), [SqlScorecard/Rules.lean](SqlScorecard/Rules.lean), and [SqlScorecard/AxiomsCheck.lean](SqlScorecard/AxiomsCheck.lean) model Kleene strong three-valued logic, nullable integer relations, `IN`/`NOT IN`/`NOT EXISTS`, `COUNT`, `COALESCE`, and `LEFT OUTER JOIN` in pure constructive Lean 4.36.0.
+- **What is formalized:** [SqlScorecard/ThreeValued.lean](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/SqlScorecard/ThreeValued.lean), [SqlScorecard/Rules.lean](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/SqlScorecard/Rules.lean), and [SqlScorecard/AxiomsCheck.lean](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/SqlScorecard/AxiomsCheck.lean) model Kleene strong three-valued logic, nullable integer relations, `IN`/`NOT IN`/`NOT EXISTS`, `COUNT`, `COALESCE`, and `LEFT OUTER JOIN` in pure constructive Lean 4.36.0.
 - **Schema gate boundaries:** `sql_rewrite_scorecard` loads SQLite DDL into an authorizer-sandboxed `:memory:` catalog. With `--dialect postgres` it reads the tables of a PostgreSQL schema instead and executes none of its statements. It does not know the search path, so a table name that exists in two schemas is blocked. When a query projects through an opaque derived table, CTE expression, or arithmetic expression whose non-nullability cannot be proved from base `NOT NULL` constraints, the gate fails closed and blocks the rewrite.
 
 ## Running the Gate on a dbt Project
@@ -192,6 +198,7 @@ python3 scripts/check_spdx.py
 
 ## Citation and License
 
-Citation metadata is in [CITATION.cff](CITATION.cff) (DOI: [10.5281/zenodo.24952531](https://doi.org/10.5281/zenodo.24952531)).
+Citation metadata is in [CITATION.cff](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/CITATION.cff) (DOI: [10.5281/zenodo.24952531](https://doi.org/10.5281/zenodo.24952531)).
 Author: Zuhal Karadavut ([zuhalsicimkaradavut.com](https://zuhalsicimkaradavut.com), ORCID [0009-0008-0228-3282](https://orcid.org/0009-0008-0228-3282)).
 Licensed under the [Apache License, Version 2.0](LICENSE); see [NOTICE](NOTICE).
+Licensed under the [Apache License, Version 2.0](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/LICENSE); see [NOTICE](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/NOTICE).
