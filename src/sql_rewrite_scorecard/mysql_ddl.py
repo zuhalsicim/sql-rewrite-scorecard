@@ -26,7 +26,9 @@ from sql_rewrite_scorecard.tokens import (
     tokenize_sql,
 )
 
-CONSTRAINT_WORDS = frozenset({"PRIMARY", "KEY", "INDEX", "UNIQUE", "FOREIGN", "CONSTRAINT", "CHECK", "FULLTEXT", "SPATIAL"})
+CONSTRAINT_WORDS = frozenset({
+    "PRIMARY", "KEY", "INDEX", "UNIQUE", "FOREIGN", "CONSTRAINT", "CHECK", "FULLTEXT", "SPATIAL"
+})
 MYSQL_STRINGS = re.compile(r"'(?:\\[\s\S]|''|[^'\\])*'")
 MYSQL_LINE_COMMENTS = re.compile(r"(?m)^\s*\#[^\n]*$")
 MYSQL_DEFAULT_COLLATION = "mysql_default"
