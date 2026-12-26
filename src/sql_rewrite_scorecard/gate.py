@@ -35,6 +35,7 @@ from sql_rewrite_scorecard.rewrite_rules import (
     check_rule05_where,
     check_rule07_not_in_null_list,
     check_rule10_self_equality,
+    check_rule12_avg,
     evaluate_not_in_site,
     rule01_theorem,
 )
@@ -125,6 +126,8 @@ def _scan_block_extra_rules(
         if "rule10" in active_rules:
             for clause in where_clauses:
                 findings.extend(check_rule10_self_equality(conn, clause, scope, tables, columns, **ctx))
+        if "rule12" in active_rules:
+            findings.extend(check_rule12_avg(conn, branch_unwrapped, node, tables, columns, **ctx))
 
         idx = 0
         end = len(branch_unwrapped)

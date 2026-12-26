@@ -583,4 +583,33 @@ theorem rule11_intersect_sound_not_null (xs ys : List Int) :
   congr 1
   exact list_filter_map_congr some _ _ xs (fun v => (sqlExists_some_eq_mem v ys).symm)
 
+
+/- ## Rule 12: `AVG(x)` to `SUM(x) / COUNT(*)` -/
+
+def sqlSum (rows : List (Option Int)) : Int :=
+  rows.foldl (fun acc x => match x with | some v => acc + v | none => acc) 0
+
+def sqlAvg (rows : List (Option Int)) : Option (Int × Nat) :=
+  let n := sqlCountCol rows
+  if n = 0 then none else some (sqlSum rows, n)
+
+def sqlSumDivCountStar (rows : List (Option Int)) : Option (Int × Nat) :=
+  if sqlCountCol rows = 0 then none else some (sqlSum rows, sqlCountStar rows)
+
+theorem rule12_counterexample_avg :
+    sqlAvg [some 4, none] = some (4, 1) := rfl
+
+theorem rule12_counterexample_sum_div_count_star :
+    sqlSumDivCountStar [some 4, none] = some (4, 2) := rfl
+
+/-- Rule 12 fails on nullable columns: `AVG(x)` divides by `COUNT(x)` (1), while `SUM(x) / COUNT(*)` divides by `COUNT(*)` (2). -/
+theorem rule12_unsound_nullable :
+    sqlAvg [some 4, none] ≠ sqlSumDivCountStar [some 4, none] := by
+  decide
+
+/-- Rule 12 is universally sound when the column has a `NOT NULL` constraint (including empty tables). -/
+theorem rule12_sound_not_null (rows : List Int) :
+    sqlAvg (rows.map some) = sqlSumDivCountStar (rows.map some) := by
+  simp only [sqlAvg, sqlSumDivCountStar, rule02_sound_not_null]
+
 end SqlScorecard

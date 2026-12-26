@@ -15,6 +15,7 @@ SUPPORTED_RULES: tuple[str, ...] = (
     "rule05",
     "rule07",
     "rule10",
+    "rule12",
 )
 SUPPORTED_RULE_SET: frozenset[str] = frozenset(SUPPORTED_RULES)
 
@@ -85,6 +86,8 @@ class QueryFinding:
             return f"WHERE {self.outer_column} {self.inner_column}"
         if self.rule == "rule10":
             return f"{self.outer_column} = {self.inner_column}"
+        if self.rule == "rule12":
+            return f"AVG({self.outer_column})"
         return f"{self.outer_column} {self.inner_column}".strip()
 
     def to_dict(self) -> dict[str, object]:

@@ -280,6 +280,29 @@ class TestSqliteScorecardOracle(unittest.TestCase):
         self.assertEqual(run_db(ddl_nn, q_intersect), [(2,)])
         self.assertEqual(run_db(ddl_nn, q_exists), [(2,)])
 
+    def test_rule12_avg_vs_sum_div_count_star(self) -> None:
+        ddl_null = [
+            "CREATE TABLE t (x INT);",
+            "INSERT INTO t VALUES (4), (NULL);",
+        ]
+        q_avg = "SELECT AVG(x) FROM t"
+        q_sum_count = "SELECT SUM(x) * 1.0 / COUNT(*) FROM t"
+        self.assertEqual(run_db(ddl_null, q_avg), [(4.0,)])
+        self.assertEqual(run_db(ddl_null, q_sum_count), [(2.0,)])
+
+        ddl_nn = [
+            "CREATE TABLE t (x INT NOT NULL);",
+            "INSERT INTO t VALUES (4), (2);",
+        ]
+        self.assertEqual(run_db(ddl_nn, q_avg), [(3.0,)])
+        self.assertEqual(run_db(ddl_nn, q_sum_count), [(3.0,)])
+
+        ddl_empty = [
+            "CREATE TABLE t (x INT NOT NULL);",
+        ]
+        self.assertEqual(run_db(ddl_empty, q_avg), run_db(ddl_empty, q_sum_count))
+        self.assertEqual(run_db(ddl_empty, q_avg), [(None,)])
+
 
 if __name__ == "__main__":
     unittest.main()
