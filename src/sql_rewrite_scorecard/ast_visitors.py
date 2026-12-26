@@ -121,9 +121,9 @@ def _derived_source(inner: JoinNode, alias: str | None, *, total_row: bool) -> J
     Its own tables stay listed for null extension, but without a name: SQL outside
     cannot refer to them, and a base table of the same name is a different table.
     """
-    own = frozenset({(None, alias)})
+    own = frozenset({(inner.passthrough, alias)})
     return JoinNode(
-        frozenset((table, None) for table, _ in inner.sources) | own,
+        own if inner.passthrough else frozenset((table, None) for table, _ in inner.sources) | own,
         frozenset((table, None) for table, _ in inner.null_extended),
         total_row,
     )
@@ -281,6 +281,23 @@ def parse_with_clauses(
     return ctes, pos, cte_subqueries, cte_bodies
 
 
+def _passthrough_table(tokens, pos, ctes):
+    rest = tokens[pos:]
+    if len(rest) < 4 or not is_word(rest, 0, "SELECT") or not rest[1][1] == "*" or not is_word(rest, 2, "FROM"):
+        return None
+    table = rest[3][1].lower() if rest[3][0] in ("WORD", "IDENT") else None
+    if table is None:
+        return None
+    tail = rest[4:]
+    if tail and is_word(tail, 0, "AS"):
+        tail = tail[1:]
+    if len(tail) > 1 or (tail and tail[0][0] not in ("WORD", "IDENT")):
+        return None
+    if table in ctes:
+        return ctes[table].passthrough
+    return table
+
+
 def analyze_query_tokens(
     tokens: list[Token],
     outer_ctes: dict[str, JoinNode] | None = None,
@@ -288,6 +305,7 @@ def analyze_query_tokens(
     """Analyze a tokenized SQL query for base/CTE table sources and outer-join null extension."""
     tokens = unwrap_parens(tokens)
     ctes, pos, cte_subqueries, _ = parse_with_clauses(tokens, outer_ctes)
+    passthrough = _passthrough_table(tokens, pos, ctes)
     sources: set[SourceRef] = set()
     null_extended: set[SourceRef] = set()
     total_row = False
@@ -343,7 +361,7 @@ def analyze_query_tokens(
         pos += 1
 
     return QueryAnalysis(
-        JoinNode(frozenset(sources), frozenset(null_extended), total_row),
+        JoinNode(frozenset(sources), frozenset(null_extended), total_row, passthrough=passthrough),
         tuple(not_in_subqueries),
     )
 

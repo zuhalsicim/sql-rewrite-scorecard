@@ -398,6 +398,18 @@ class TestRewriteRules(unittest.TestCase):
             le_sound = scan_sql_text(conn, "SELECT m.x FROM m WHERE m.x <= m.x", rules="rule10")
             self.assertEqual(len(le_sound), 1)
             self.assertTrue(le_sound[0].allowed)
+            cte_star = scan_sql_text(conn, "WITH c AS (SELECT * FROM m) SELECT COUNT(c.x) FROM c", rules="rule02")
+            self.assertEqual(len(cte_star), 1)
+            self.assertTrue(cte_star[0].allowed)
+            cte_null = scan_sql_text(conn, "WITH c AS (SELECT * FROM m) SELECT COUNT(c.note) FROM c", rules="rule02")
+            self.assertEqual(len(cte_null), 1)
+            self.assertFalse(cte_null[0].allowed)
+            cte_cols = scan_sql_text(conn, "WITH c AS (SELECT x FROM m) SELECT COUNT(c.x) FROM c", rules="rule02")
+            self.assertEqual(len(cte_cols), 1)
+            self.assertFalse(cte_cols[0].allowed)
+            cte_shadow = scan_sql_text(conn, "WITH s AS (SELECT * FROM m) SELECT COUNT(s.x) FROM s", rules="rule02")
+            self.assertEqual(len(cte_shadow), 1)
+            self.assertTrue(cte_shadow[0].allowed)
         finally:
             conn.close()
 

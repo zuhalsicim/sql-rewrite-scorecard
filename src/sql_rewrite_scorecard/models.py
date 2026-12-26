@@ -157,6 +157,8 @@ class JoinNode:
     # A total row of ROLLUP, CUBE or GROUPING SETS can hold NULL in these sources.
     total_row: bool = False
     enclosing: JoinNode | None = None
+    # Set when this query is exactly SELECT * FROM one table: that table's name.
+    passthrough: str | None = None
 
 
 @dataclass(frozen=True)
