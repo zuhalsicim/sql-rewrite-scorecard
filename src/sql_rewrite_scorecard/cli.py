@@ -90,7 +90,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--dialect",
         choices=SCHEMA_DIALECTS,
         default="sqlite",
-        help="How to read the schema file; 'postgres' takes the output of pg_dump --schema-only (default: sqlite).",
+        help="How to read the schema file; 'postgres' reads pg_dump --schema-only and 'mysql' reads mysqldump --no-data (default: sqlite).",
     )
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument(
