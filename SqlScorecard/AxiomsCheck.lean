@@ -47,3 +47,8 @@ open SqlScorecard
 #print axioms rule10_unsound_nullable
 #print axioms rule10_sound_not_null
 #print axioms rule10_sound_not_null_where
+
+#print axioms rule11_except_unsound_nullable
+#print axioms rule11_except_sound_not_null
+#print axioms rule11_intersect_unsound_nullable
+#print axioms rule11_intersect_sound_not_null

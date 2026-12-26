@@ -404,4 +404,183 @@ theorem rule10_sound_not_null_where (x : Int) :
     whereAccepts (sqlEq (some x) (some x)) = whereAccepts .t := by
   rw [rule10_sound_not_null]
 
+
+/- ## Rule 11: `EXCEPT` / `INTERSECT` to `DISTINCT` + `NOT EXISTS` / `EXISTS` -/
+
+/-- Constructive `Option Int` equality where `NULL` (`none`) equals `NULL` (`none`), matching SQL set ops. -/
+def optIntEqBool : Option Int → Option Int → Bool
+  | none,   none   => true
+  | some a, some b => intEqBool a b
+  | _,      _      => false
+
+private theorem optIntEqBool_true_iff (a b : Option Int) :
+    optIntEqBool a b = true → a = b := by
+  cases a with
+  | none =>
+    cases b with
+    | none => intro _; rfl
+    | some _ => intro h; cases h
+  | some x =>
+    cases b with
+    | none => intro h; cases h
+    | some y =>
+      intro h
+      simp only [optIntEqBool, intEqBool] at h
+      cases hd : Int.decEq x y with
+      | isTrue heq => rw [heq]
+      | isFalse _ => simp [hd] at h
+
+/-- SQL correlated `EXISTS (SELECT 1 FROM S WHERE S.y = x)`. -/
+def sqlExists (x : Option Int) (ys : List (Option Int)) : SQLBool :=
+  if ys.any (fun y => whereAccepts (sqlEq x y)) then .t else .f
+
+/-- SQL `DISTINCT`: keeps the first occurrence of each value, treating two `NULL`s as equal. -/
+def sqlDistinct : List (Option Int) → List (Option Int)
+  | []      => []
+  | x :: xs => x :: (sqlDistinct xs).filter (fun z => !(optIntEqBool z x))
+
+/-- SQL `SELECT x FROM r EXCEPT SELECT y FROM s`: set difference where `NULL` matches `NULL`. -/
+def sqlExcept (xs ys : List (Option Int)) : List (Option Int) :=
+  (sqlDistinct xs).filter (fun x => !(ys.any (fun y => optIntEqBool y x)))
+
+/-- SQL `SELECT x FROM r INTERSECT SELECT y FROM s`: set intersection where `NULL` matches `NULL`. -/
+def sqlIntersect (xs ys : List (Option Int)) : List (Option Int) :=
+  (sqlDistinct xs).filter (fun x => ys.any (fun y => optIntEqBool y x))
+
+/-- SQL `SELECT DISTINCT x FROM r WHERE NOT EXISTS (SELECT 1 FROM s WHERE s.y = r.x)`. -/
+def sqlDistinctNotExists (xs ys : List (Option Int)) : List (Option Int) :=
+  sqlDistinct (xs.filter (fun x => whereAccepts (sqlNotExists x ys)))
+
+/-- SQL `SELECT DISTINCT x FROM r WHERE EXISTS (SELECT 1 FROM s WHERE s.y = r.x)`. -/
+def sqlDistinctExists (xs ys : List (Option Int)) : List (Option Int) :=
+  sqlDistinct (xs.filter (fun x => whereAccepts (sqlExists x ys)))
+
+theorem rule11_counterexample_except :
+    sqlExcept [some 1, some 2, none] [some 2, none] = [some 1] := rfl
+
+theorem rule11_counterexample_not_exists :
+    sqlDistinctNotExists [some 1, some 2, none] [some 2, none] = [some 1, none] := rfl
+
+/-- `EXCEPT` fails to match `DISTINCT` + `NOT EXISTS` when both columns can contain `NULL`:
+`EXCEPT` matches `NULL` with `NULL` and drops it, whereas `s.y = r.x` evaluates to `UNKNOWN`
+and `NOT EXISTS` keeps `NULL`. -/
+theorem rule11_except_unsound_nullable :
+    sqlExcept [some 1, some 2, none] [some 2, none] ≠
+    sqlDistinctNotExists [some 1, some 2, none] [some 2, none] := by
+  decide
+
+theorem rule11_counterexample_intersect :
+    sqlIntersect [some 1, some 2, none] [some 2, none] = [some 2, none] := rfl
+
+theorem rule11_counterexample_exists :
+    sqlDistinctExists [some 1, some 2, none] [some 2, none] = [some 2] := rfl
+
+/-- `INTERSECT` fails to match `DISTINCT` + `EXISTS` when both columns can contain `NULL`:
+`INTERSECT` matches `NULL` with `NULL` and keeps it, whereas `s.y = r.x` evaluates to `UNKNOWN`
+and `EXISTS` drops `NULL`. -/
+theorem rule11_intersect_unsound_nullable :
+    sqlIntersect [some 1, some 2, none] [some 2, none] ≠
+    sqlDistinctExists [some 1, some 2, none] [some 2, none] := by
+  decide
+
+private theorem list_filter_comm {α : Type} (p q : α → Bool) (xs : List α) :
+    (xs.filter p).filter q = (xs.filter q).filter p := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.filter]
+    cases hp : p x <;> cases hq : q x <;> simp [List.filter, hp, hq, ih]
+
+private theorem sqlDistinct_filter_comm (p : Option Int → Bool) (xs : List (Option Int)) :
+    sqlDistinct (xs.filter p) = (sqlDistinct xs).filter p := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.filter, sqlDistinct]
+    cases hpx : p x
+    · rw [ih]
+      have hdrop : ∀ ys : List (Option Int),
+          (ys.filter (fun z => !(optIntEqBool z x))).filter p = ys.filter p := by
+        intro ys
+        induction ys with
+        | nil => rfl
+        | cons y ys ihy =>
+          simp only [List.filter]
+          cases hne : optIntEqBool y x
+          · simp only [Bool.not_false, List.filter]
+            cases p y
+            · exact ihy
+            · exact congrArg (List.cons y) ihy
+          · simp only [Bool.not_true]
+            have heq : y = x := optIntEqBool_true_iff y x hne
+            rw [heq, hpx]
+            exact ihy
+      rw [hdrop]
+    · simp only [sqlDistinct]
+      rw [ih, list_filter_comm]
+
+private theorem list_filter_map_congr {α β : Type} (f : α → β) (p q : β → Bool) (xs : List α)
+    (h : ∀ a, p (f a) = q (f a)) :
+    (xs.map f).filter p = (xs.map f).filter q := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map, List.filter, h x]
+    cases q (f x)
+    · exact ih
+    · exact congrArg (List.cons (f x)) ih
+
+private theorem intEqBool_symm (a b : Int) : intEqBool a b = intEqBool b a := by
+  unfold intEqBool
+  cases h1 : Int.decEq a b with
+  | isTrue heq =>
+    subst heq
+    cases h2 : Int.decEq a a with
+    | isTrue _ => rfl
+    | isFalse hne => exact False.elim (hne rfl)
+  | isFalse hne =>
+    cases h2 : Int.decEq b a with
+    | isTrue heq => exact False.elim (hne heq.symm)
+    | isFalse _ => rfl
+
+private theorem any_optIntEq_some_eq (v : Int) (ys : List Int) :
+    (ys.map some).any (fun y => optIntEqBool y (some v)) = ys.any (fun z => intEqBool v z) := by
+  induction ys with
+  | nil => rfl
+  | cons y ys ih =>
+    simp only [List.map, List.any]
+    rw [ih]
+    simp only [optIntEqBool]
+    rw [intEqBool_symm y v]
+
+private theorem sqlNotExists_some_eq_not_mem (v : Int) (ys : List Int) :
+    whereAccepts (sqlNotExists (some v) (ys.map some)) =
+    !((ys.map some).any (fun y => optIntEqBool y (some v))) := by
+  rw [any_optIntEq_some_eq]
+  simp only [sqlNotExists, any_whereAccepts_sqlEq_some]
+  cases ys.any (fun z => intEqBool v z) <;> rfl
+
+private theorem sqlExists_some_eq_mem (v : Int) (ys : List Int) :
+    whereAccepts (sqlExists (some v) (ys.map some)) =
+    (ys.map some).any (fun y => optIntEqBool y (some v)) := by
+  rw [any_optIntEq_some_eq]
+  simp only [sqlExists, any_whereAccepts_sqlEq_some]
+  cases ys.any (fun z => intEqBool v z) <;> rfl
+
+/-- `EXCEPT` and `DISTINCT` + `NOT EXISTS` are universally equivalent when both columns are `NOT NULL`. -/
+theorem rule11_except_sound_not_null (xs ys : List Int) :
+    sqlExcept (xs.map some) (ys.map some) = sqlDistinctNotExists (xs.map some) (ys.map some) := by
+  unfold sqlExcept sqlDistinctNotExists
+  rw [← sqlDistinct_filter_comm]
+  congr 1
+  exact list_filter_map_congr some _ _ xs (fun v => (sqlNotExists_some_eq_not_mem v ys).symm)
+
+/-- `INTERSECT` and `DISTINCT` + `EXISTS` are universally equivalent when both columns are `NOT NULL`. -/
+theorem rule11_intersect_sound_not_null (xs ys : List Int) :
+    sqlIntersect (xs.map some) (ys.map some) = sqlDistinctExists (xs.map some) (ys.map some) := by
+  unfold sqlIntersect sqlDistinctExists
+  rw [← sqlDistinct_filter_comm]
+  congr 1
+  exact list_filter_map_congr some _ _ xs (fun v => (sqlExists_some_eq_mem v ys).symm)
+
 end SqlScorecard
