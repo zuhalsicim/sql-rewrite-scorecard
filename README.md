@@ -48,6 +48,15 @@ sql-rewrite-gate --schema schema.sql --dialect postgres --sql-file queries/
 nullable; NOT IN to NOT EXISTS is unsound under SQL three-valued logic. [rule01_unsound_nullable]
 ```
 
+For MySQL or MariaDB, export the schema without rows and select the MySQL reader:
+
+```sh
+mysqldump --no-data mydb > schema.sql
+sql-rewrite-gate --schema schema.sql --dialect mysql --sql-file queries/
+```
+
+The MySQL reader inspects table definitions without executing the dump. If an ALTER TABLE statement cannot be interpreted safely, the affected table is omitted and checks using it block rather than assuming stale nullability.
+
 Leave out `--dialect postgres` when the schema is written for SQLite. The PostgreSQL reader was compared with PostgreSQL 19 on the public schemas of eight projects, GitLab and Discourse among them. 22,536 columns were compared and all had the same `NOT NULL`.
 
 Missing a rule or a database? [These tasks](https://github.com/zuhalsicim/sql-rewrite-scorecard/labels/good%20first%20issue) are small and need no Lean to start. [CONTRIBUTING.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/CONTRIBUTING.md) shows the first steps.
