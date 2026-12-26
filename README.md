@@ -24,8 +24,8 @@ in a `WHERE`.
 - **Asked of 16 language models.** The strongest made no mistake. GPT-5.4 nano called 16 of 57 unsafe rewrites safe, and one model found an error in the answer key ([study](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/study/README.md)).
 
 <p align="center">
-  <a href="https://zuhalsicimkaradavut.com/sql-null/">
-    <img src="https://raw.githubusercontent.com/zuhalsicim/sql-rewrite-scorecard/main/assets/overview.svg" alt="sql-rewrite-scorecard overview diagram" width="100%">
+  <a href="https://zuhalsicimkaradavut.com/sql-rewrite-scorecard/">
+    <img src="https://raw.githubusercontent.com/zuhalsicim/sql-rewrite-scorecard/main/assets/playground-live.png" alt="Live browser checker flagging an unsafe NOT IN rewrite on a nullable column with Lean 4 proof rule01_unsound_nullable" width="100%">
   </a>
 </p>
 
