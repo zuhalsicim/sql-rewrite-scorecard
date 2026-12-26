@@ -401,6 +401,45 @@ class TestRewriteRules(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_rule12_avg_sound_nullable_outer_join_and_expressions(self) -> None:
+        conn = multi_rule_schema_conn()
+        try:
+            sound = scan_sql_text(conn, "SELECT AVG(m.x) FROM m")
+            self.assertEqual(len(sound), 1)
+            self.assertTrue(sound[0].allowed)
+            self.assertEqual(sound[0].rule, "rule12")
+            self.assertEqual(sound[0].lean_theorem, "rule12_sound_not_null")
+            self.assertEqual(sound[0].display_expression(), "AVG(m.x)")
+
+            preserved = scan_sql_text(conn, "SELECT AVG(s.id) FROM s LEFT JOIN m ON s.id = m.id")
+            self.assertEqual(len(preserved), 1)
+            self.assertTrue(preserved[0].allowed)
+            self.assertEqual(preserved[0].lean_theorem, "rule12_sound_not_null")
+
+            nullable = scan_sql_text(conn, "SELECT AVG(m.note) FROM m")
+            self.assertEqual(len(nullable), 1)
+            self.assertFalse(nullable[0].allowed)
+            self.assertEqual(nullable[0].rule, "rule12")
+            self.assertEqual(nullable[0].lean_theorem, "rule12_unsound_nullable")
+            self.assertIn("nullable", nullable[0].reason.lower())
+
+            outer_ext = scan_sql_text(conn, "SELECT AVG(m.x) FROM s LEFT JOIN m ON s.id = m.id")
+            self.assertEqual(len(outer_ext), 1)
+            self.assertFalse(outer_ext[0].allowed)
+            self.assertEqual(outer_ext[0].lean_theorem, "rule12_unsound_nullable")
+            self.assertIn("outer join", outer_ext[0].reason.lower())
+
+            expr_blocked = scan_sql_text(conn, "SELECT AVG(m.x + 1), AVG(NULL), AVG(missing_col) FROM m")
+            self.assertEqual(len(expr_blocked), 3)
+            self.assertTrue(all(not item.allowed for item in expr_blocked))
+            self.assertTrue(all(item.rule == "rule12" for item in expr_blocked))
+            self.assertTrue(all(item.lean_theorem == "rule12_unsound_nullable" for item in expr_blocked))
+
+            ignored = scan_sql_text(conn, "SELECT AVG(DISTINCT m.note), AVG(1) FROM m")
+            self.assertEqual(ignored, [])
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

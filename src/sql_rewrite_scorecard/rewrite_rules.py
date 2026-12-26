@@ -332,6 +332,118 @@ def check_rule07_not_in_null_list(
     return findings
 
 
+def check_rule12_avg(
+    conn: sqlite3.Connection,
+    branch_tokens: list[Token],
+    node: JoinNode,
+    tables: dict[str, str],
+    columns: dict[str, dict[str, str]],
+    *,
+    source: str,
+    stmt_index: int,
+    line: int,
+    stmt_sql: str,
+) -> list[QueryFinding]:
+    """Check Rule 12: AVG(col) equivalence to SUM(col) / COUNT(*) on nullable or outer-joined columns."""
+    findings: list[QueryFinding] = []
+    idx = 0
+    end = len(branch_tokens)
+    while idx < end:
+        if is_punct(branch_tokens, idx, "("):
+            close_idx = find_matching_paren(branch_tokens, idx)
+            if is_subquery_tokens(branch_tokens[idx + 1 : close_idx]):
+                idx = close_idx + 1
+                continue
+        if idx + 1 < end and is_word(branch_tokens, idx, "AVG") and is_punct(branch_tokens, idx + 1, "("):
+            close_idx = find_matching_paren(branch_tokens, idx + 1)
+            arg_tokens = branch_tokens[idx + 2 : close_idx]
+            idx = close_idx + 1
+            if is_word(arg_tokens, 0, "DISTINCT"):
+                continue
+            if is_word(arg_tokens, 0, "ALL"):
+                arg_tokens = arg_tokens[1:]
+            unwrapped_arg = unwrap_parens(arg_tokens)
+            if not unwrapped_arg or is_nonnull_literal(unwrapped_arg, node, tables, columns):
+                continue
+            if is_null_literal(unwrapped_arg):
+                findings.append(
+                    QueryFinding(
+                        source=source,
+                        statement_index=stmt_index,
+                        line=line,
+                        outer_column="NULL",
+                        inner_column="",
+                        allowed=False,
+                        reason="Blocked: AVG(NULL) skips NULL values while SUM(NULL) / COUNT(*) counts them.",
+                        query=stmt_sql,
+                        rule="rule12",
+                        lean_theorem="rule12_unsound_nullable",
+                    )
+                )
+                continue
+            col_ref = is_shadowed_bool_column(unwrapped_arg, node, tables, columns) or parse_bare_column_ref(
+                unwrapped_arg
+            )
+            if col_ref is None:
+                expr_label = format_tokens(unwrapped_arg)
+                findings.append(
+                    QueryFinding(
+                        source=source,
+                        statement_index=stmt_index,
+                        line=line,
+                        outer_column=expr_label,
+                        inner_column="",
+                        allowed=False,
+                        reason=(
+                            f"Blocked: AVG({expr_label}) targets an expression whose non-nullability "
+                            "cannot be verified against the schema; equivalence to SUM(...) / COUNT(*) is not guaranteed."
+                        ),
+                        query=stmt_sql,
+                        rule="rule12",
+                        lean_theorem="rule12_unsound_nullable",
+                    )
+                )
+                continue
+            info = inspect_column_nullability(conn, col_ref, node, tables, columns)
+            if info.error is not None:
+                allowed, theorem, reason = False, "rule12_unsound_nullable", info.error
+            elif not info.is_not_null:
+                allowed, theorem = False, "rule12_unsound_nullable"
+                reason = (
+                    f"Blocked: {info.label} is nullable; "
+                    f"AVG({info.label}) skips NULL rows while SUM({info.label}) / COUNT(*) counts them."
+                )
+            elif info.is_null_extended:
+                allowed, theorem = False, "rule12_unsound_nullable"
+                reason = (
+                    f"Blocked: {info.label} can be null-extended by an outer join; "
+                    f"AVG({info.label}) skips unmatched NULL rows while SUM({info.label}) / COUNT(*) counts them."
+                )
+            else:
+                allowed, theorem = True, "rule12_sound_not_null"
+                reason = (
+                    f"Allowed: {info.label} is NOT NULL and not null-extended by an outer join; "
+                    f"AVG({info.label}) equals SUM({info.label}) / COUNT(*)."
+                )
+            findings.append(
+                QueryFinding(
+                    source=source,
+                    statement_index=stmt_index,
+                    line=line,
+                    outer_column=info.label,
+                    inner_column="",
+                    allowed=allowed,
+                    reason=reason,
+                    query=stmt_sql,
+                    rule="rule12",
+                    lean_theorem=theorem,
+                )
+            )
+            continue
+        idx += 1
+    return findings
+
+
 __all__ = [
     "allow_not_in_to_not_exists",
     "check_rule02_count",
@@ -339,6 +451,7 @@ __all__ = [
     "check_rule05_where",
     "check_rule07_not_in_null_list",
     "check_rule10_self_equality",
+    "check_rule12_avg",
     "evaluate_not_in_site",
     "rule01_theorem",
 ]
