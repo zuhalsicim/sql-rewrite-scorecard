@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 
 from sql_rewrite_scorecard.ast_visitors import analyze_query_tokens, collect_not_in_sites, format_ref
-from sql_rewrite_scorecard.models import CONSTANT, ColumnRef, GateDecision, JoinNode, NotInSite
+from sql_rewrite_scorecard.models import CONSTANT, COUNT_STAR, ColumnRef, GateDecision, JoinNode, NotInSite
 from sql_rewrite_scorecard.nullability import (
     IDENT_RE,
     binding_scope,
@@ -269,19 +269,20 @@ def allow_not_in_to_not_exists(
     )
 
 
-def _check_constant_subquery(
+def _check_never_null_subquery(
     conn: sqlite3.Connection,
     table: str,
     column: str,
     alias: str | None,
     scope: JoinNode,
     guarded: bool,
+    returns: str,
 ) -> GateDecision:
-    """Check x NOT IN (SELECT 1 FROM r). The subquery has no NULL, so only x matters."""
+    """Check x NOT IN (SELECT 1 FROM r) or (SELECT COUNT(*) FROM r): no NULL inside, so only x matters."""
     label = f"{alias or table}.{column}"
     if guarded:
         return GateDecision(
-            True, "Allowed: the subquery returns a constant; the IS NOT NULL guard makes a NULL outer value true."
+            True, f"Allowed: the subquery returns {returns}; the IS NOT NULL guard makes a NULL outer value true."
         )
     if notnull_flag(conn, table, column) != 1:
         return GateDecision(
@@ -295,7 +296,7 @@ def _check_constant_subquery(
             "NOT IN to NOT EXISTS is unsound under SQL three-valued logic.",
         )
     return GateDecision(
-        True, f"Allowed: the subquery returns a constant, and {label} is NOT NULL and not null-extended."
+        True, f"Allowed: the subquery returns {returns}, and {label} is NOT NULL and not null-extended."
     )
 
 
@@ -349,14 +350,17 @@ def evaluate_not_in_site(
                     "Blocked: could not resolve NOT IN subquery projection to a single base table column.",
                 ),
             )
-        if inner_ref == CONSTANT:
+        if inner_ref in (CONSTANT, COUNT_STAR):
             # GROUP BY ROLLUP (1) groups by the constant itself, so its total row can be NULL.
-            decision = _total_row_block(outer_label, None, [inner_node]) or _check_constant_subquery(
-                conn, outer_table, outer_col, outer_alias, outer_scope, site.lhs_guarded
+            # COUNT(*) is still a number in a total row.
+            block = _total_row_block(outer_label, None, [inner_node]) if inner_ref == CONSTANT else None
+            returns = "a constant" if inner_ref == CONSTANT else COUNT_STAR
+            decision = block or _check_never_null_subquery(
+                conn, outer_table, outer_col, outer_alias, outer_scope, site.lhs_guarded, returns
             )
             if not decision.allowed:
-                return outer_label, CONSTANT, decision
-            resolved_inner_labels.append(CONSTANT)
+                return outer_label, inner_ref, decision
+            resolved_inner_labels.append(inner_ref)
             last_decision = decision
             continue
         inner_scope = binding_scope(inner_ref, (inner_node, *around))

@@ -25,6 +25,7 @@ SourceRef = tuple[str | None, str | None]
 ColumnRef = tuple[str | None, str]
 # Stands in for a subquery column that is a number or a string, such as SELECT 1.
 CONSTANT = "<constant>"
+COUNT_STAR = "COUNT(*)"
 
 
 def parse_rules(rules_spec: str) -> frozenset[str]:
