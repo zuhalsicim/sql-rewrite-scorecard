@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 
 from sql_rewrite_scorecard.ast_visitors import analyze_query_tokens, collect_not_in_sites, format_ref
-from sql_rewrite_scorecard.models import ColumnRef, GateDecision, JoinNode, NotInSite
+from sql_rewrite_scorecard.models import CONSTANT, ColumnRef, GateDecision, JoinNode, NotInSite
 from sql_rewrite_scorecard.nullability import (
     IDENT_RE,
     binding_scope,
@@ -252,6 +252,36 @@ def allow_not_in_to_not_exists(
     )
 
 
+def _check_constant_subquery(
+    conn: sqlite3.Connection,
+    table: str,
+    column: str,
+    alias: str | None,
+    scope: JoinNode,
+    guarded: bool,
+) -> GateDecision:
+    """Check x NOT IN (SELECT 1 FROM r). The subquery has no NULL, so only x matters."""
+    label = f"{alias or table}.{column}"
+    if guarded:
+        return GateDecision(
+            True, "Allowed: the subquery returns a constant; the IS NOT NULL guard makes a NULL outer value true."
+        )
+    if notnull_flag(conn, table, column) != 1:
+        return GateDecision(
+            False, f"Blocked: {label} is nullable; NOT IN to NOT EXISTS is unsound under SQL three-valued logic."
+        )
+    alias_key = alias.lower() if alias is not None else None
+    if any(matches_source(ref, table.lower(), alias_key) for ref in scope.null_extended):
+        return GateDecision(
+            False,
+            f"Blocked: {label} can be null-extended by an outer join; "
+            "NOT IN to NOT EXISTS is unsound under SQL three-valued logic.",
+        )
+    return GateDecision(
+        True, f"Allowed: the subquery returns a constant, and {label} is NOT NULL and not null-extended."
+    )
+
+
 def evaluate_not_in_site(
     conn: sqlite3.Connection,
     stmt_sql: str,
@@ -302,6 +332,16 @@ def evaluate_not_in_site(
                     "Blocked: could not resolve NOT IN subquery projection to a single base table column.",
                 ),
             )
+        if inner_ref == CONSTANT:
+            # GROUP BY ROLLUP (1) groups by the constant itself, so its total row can be NULL.
+            decision = _total_row_block(outer_label, None, [inner_node]) or _check_constant_subquery(
+                conn, outer_table, outer_col, outer_alias, outer_scope, site.lhs_guarded
+            )
+            if not decision.allowed:
+                return outer_label, CONSTANT, decision
+            resolved_inner_labels.append(CONSTANT)
+            last_decision = decision
+            continue
         inner_scope = binding_scope(inner_ref, (inner_node, *around))
         total_row_block = _total_row_block(outer_label, None, [inner_scope])
         if total_row_block is not None:

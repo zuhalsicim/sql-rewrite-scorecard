@@ -408,6 +408,42 @@ class TestRule1SchemaGate(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_constant_subquery(self) -> None:
+        conn = load_db(
+            [
+                "CREATE TABLE l (x INT NOT NULL, n INT);",
+                "INSERT INTO l VALUES (1, 1), (2, NULL);",
+                "CREATE TABLE r (y INT);",
+                "INSERT INTO r VALUES (NULL);",
+            ]
+        )
+        outer_null = "rule01_unsound_outer_null"
+        cases = (
+            ("SELECT x FROM l WHERE x NOT IN (SELECT 1 FROM r)", True, "rule01_sound_not_null"),
+            ("SELECT x FROM l WHERE x NOT IN (SELECT -1 AS c UNION SELECT 'a')", True, "rule01_sound_not_null"),
+            ("SELECT x FROM l WHERE NOT (n IN (SELECT 1 FROM r) AND n IS NOT NULL)", True, "rule01_sound_guarded"),
+            ("SELECT x FROM l WHERE x NOT IN (SELECT NULL FROM r)", False, ""),
+            ("SELECT x FROM l WHERE x NOT IN (SELECT 1 + y FROM r)", False, ""),
+            ("SELECT x FROM l WHERE x NOT IN (SELECT 1 UNION SELECT y FROM r)", False, "rule01_unsound_nullable"),
+            ("SELECT x FROM l WHERE x NOT IN (SELECT 1 FROM r GROUP BY ROLLUP (1))", False, "rule01_unsound_nullable"),
+            ("SELECT x FROM l WHERE n NOT IN (SELECT 1 FROM r)", False, outer_null),
+            ("SELECT l.x FROM r LEFT JOIN l ON l.x = r.y WHERE l.x NOT IN (SELECT 1 FROM r)", False, outer_null),
+        )
+        try:
+            for query, allowed, theorem in cases:
+                with self.subTest(query=query):
+                    found = [(f.allowed, f.lean_theorem) for f in scan_sql_text(conn, query)]
+                    self.assertEqual(found, [(allowed, theorem)])
+
+            not_exists = "SELECT x FROM l WHERE NOT EXISTS (SELECT 1 FROM r WHERE 1 = l.{})"
+            self.assertEqual(fetch_rows(conn, cases[0][0]), [(2,)])
+            self.assertEqual(fetch_rows(conn, not_exists.format("x")), [(2,)])
+            # A NULL on the left still changes the result.
+            self.assertEqual(fetch_rows(conn, "SELECT x FROM l WHERE n NOT IN (SELECT 1 FROM r)"), [])
+            self.assertEqual(fetch_rows(conn, not_exists.format("n")), [(2,)])
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

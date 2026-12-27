@@ -22,6 +22,8 @@ Token = tuple[str, str]
 # (table, name). A CTE or derived table has no table, and the tables inside it have no name.
 SourceRef = tuple[str | None, str | None]
 ColumnRef = tuple[str | None, str]
+# Stands in for a subquery column that is a number or a string, such as SELECT 1.
+CONSTANT = "<constant>"
 
 
 def parse_rules(rules_spec: str) -> frozenset[str]:
@@ -169,7 +171,7 @@ class QueryAnalysis:
 class NotInSite:
     outer_node: JoinNode
     lhs_ref: ColumnRef | None
-    inner_branches: tuple[tuple[JoinNode, ColumnRef | None], ...]
+    inner_branches: tuple[tuple[JoinNode, ColumnRef | str | None], ...]
     # The queries around this one, innermost first.
     enclosing: tuple[JoinNode, ...] = ()
     # NOT (x IN (...) AND x IS NOT NULL): a NULL x cannot change the result.

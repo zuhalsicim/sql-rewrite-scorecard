@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 
-from sql_rewrite_scorecard.models import ColumnRef, JoinNode, NotInSite, QueryAnalysis, Token
+from sql_rewrite_scorecard.models import CONSTANT, ColumnRef, JoinNode, NotInSite, QueryAnalysis, Token
 from sql_rewrite_scorecard.tokens import (
     FROM_STOP_KEYWORDS,
     JOIN_START_KEYWORDS,
@@ -265,7 +265,15 @@ def has_total_row(tokens: list[Token]) -> bool:
     )
 
 
-def extract_select_target(branch: list[Token]) -> ColumnRef | None:
+def _is_constant(tokens: list[Token]) -> bool:
+    # TRUE and FALSE are left out: SQLite reads them as columns if the table has them.
+    unwrapped = unwrap_parens(tokens)
+    if len(unwrapped) == 2 and unwrapped[0] in (("OTHER", "-"), ("OTHER", "+")):
+        return unwrapped[1][0] == "NUM"
+    return len(unwrapped) == 1 and unwrapped[0][0] in ("NUM", "STR")
+
+
+def extract_select_target(branch: list[Token]) -> ColumnRef | str | None:
     unwrapped = unwrap_parens(branch)
     if not is_word(unwrapped, 0, "SELECT"):
         return None
@@ -299,7 +307,7 @@ def extract_select_target(branch: list[Token]) -> ColumnRef | None:
         and (proj[-2][0] in ("WORD", "IDENT", "STR", "NUM") or is_punct(proj, len(proj) - 2, ")"))
     ):
         proj = proj[:-1]
-    return parse_bare_column_ref(proj)
+    return CONSTANT if _is_constant(proj) else parse_bare_column_ref(proj)
 
 
 def extract_subquery_branches_with(
@@ -308,11 +316,11 @@ def extract_subquery_branches_with(
     *,
     analyze_fn: AnalyzeFn,
     parse_with_fn: ParseWithFn,
-) -> list[tuple[JoinNode, ColumnRef | None]]:
+) -> list[tuple[JoinNode, ColumnRef | str | None]]:
     unwrapped = unwrap_parens(sub_tokens)
     ctes, pos, _, _ = parse_with_fn(unwrapped, outer_ctes)
     branches = split_compound_branches(unwrapped[pos:])
-    result: list[tuple[JoinNode, ColumnRef | None]] = []
+    result: list[tuple[JoinNode, ColumnRef | str | None]] = []
     for branch in branches:
         branch_unwrapped = unwrap_parens(branch)
         if is_word(branch_unwrapped, 0, "WITH"):
@@ -394,9 +402,11 @@ def collect_not_in_sites_with(
     return sites
 
 
-def format_ref(ref: ColumnRef | None) -> str:
+def format_ref(ref: ColumnRef | str | None) -> str:
     if ref is None:
         return "<expression>"
+    if isinstance(ref, str):
+        return ref
     qual, col = ref
     return f"{qual}.{col}" if qual is not None else col
 
