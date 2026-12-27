@@ -34,6 +34,7 @@ in a `WHERE`.
 - **Install Python package:** `pip install sql-rewrite-scorecard`
 - **GitHub Marketplace Action:** `uses: zuhalsicim/sql-rewrite-scorecard@v1`
 - **Zenodo Archive:** [https://doi.org/10.5281/zenodo.24952531](https://doi.org/10.5281/zenodo.24952531)
+- **Docs & Community:** [Wiki](https://github.com/zuhalsicim/sql-rewrite-scorecard/wiki) · [Discussions](https://github.com/zuhalsicim/sql-rewrite-scorecard/discussions)
 
 ## Try It on Your Own Queries
 
