@@ -80,6 +80,7 @@ jobs:
           pip install ruff==0.17.6 vulture==2.16 pylint==3.3.7 zizmor==1.33.1 typos==1.53.0
           sql-rewrite-gate --help >/dev/null
           python scripts/check_spdx.py
+          python scripts/check_repo_rules.py
           python examples/quickstart.py
           ruff check .
           vulture

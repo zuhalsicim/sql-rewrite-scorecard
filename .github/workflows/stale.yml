@@ -1,0 +1,30 @@
+name: Stale Pull Requests
+
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stale-prs:
+    name: Gently follow up on inactive PRs
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          days-before-issue-stale: -1
+          days-before-issue-close: -1
+          days-before-pr-stale: 14
+          days-before-pr-close: 14
+          stale-pr-label: stale
+          exempt-pr-labels: pinned,keep-open
+          stale-pr-message: >-
+            Checking in: this pull request has had no updates for 14 days.
+            Push a commit or leave a comment if you are still working on it;
+            otherwise it will close in 14 days so another contributor can pick up the issue.
+          close-pr-message: >-
+            Closing after 28 days without activity. Feel free to reopen when ready to continue.

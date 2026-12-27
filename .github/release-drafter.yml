@@ -1,0 +1,53 @@
+name-template: "v$RESOLVED_VERSION"
+tag-template: "v$RESOLVED_VERSION"
+change-template: "- $TITLE (#$NUMBER) by @$AUTHOR"
+no-changes-template: "- Maintenance updates since the previous release."
+
+categories:
+  - title: "Added"
+    labels:
+      - enhancement
+      - rules
+  - title: "Fixed"
+    labels:
+      - bug
+  - title: "Lean Proofs"
+    labels:
+      - lean
+  - title: "Tests and Benchmarks"
+    labels:
+      - tests
+  - title: "Documentation and Playground"
+    labels:
+      - documentation
+      - playground
+  - title: "CI and Maintenance"
+    labels:
+      - ci
+
+version-resolver:
+  major:
+    labels:
+      - major
+  minor:
+    labels:
+      - enhancement
+      - rules
+  patch:
+    labels:
+      - bug
+      - documentation
+      - tests
+      - ci
+      - lean
+      - playground
+  default: patch
+
+template: |
+  ## Changes
+
+  $CHANGES
+
+  ## Contributors
+
+  $CONTRIBUTORS

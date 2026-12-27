@@ -274,7 +274,7 @@ Thanks to everyone who has added SQL rules, tests, proofs, and examples to this 
 
 [![Contributors](https://contrib.rocks/image?repo=zuhalsicim/sql-rewrite-scorecard)](https://github.com/zuhalsicim/sql-rewrite-scorecard/graphs/contributors)
 
-If you find the tool useful or want to follow new rules and releases, feel free to star or watch the repository.
+If this caught a bug in your queries or you want to help unlock automatic CodeRabbit PR reviews (requires 10 stars), starring the repository helps.
 
 ## Citation and License
 

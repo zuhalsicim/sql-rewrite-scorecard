@@ -40,6 +40,7 @@ On some systems the command is `python3`.
 pip install -e ".[dev]"
 python -m unittest discover -s tests
 python scripts/check_spdx.py
+python scripts/check_repo_rules.py
 ruff check .
 vulture
 ```
@@ -63,6 +64,6 @@ AI tools are welcome. Say so in the pull request, and only send code that you ha
 - Every `.py`, `.lean` and `.sql` file starts with the two-line Apache-2.0 header. Python files stay under 450 lines.
 - Line endings are LF.
 
-If you find the project useful or want to catch new issues and releases, feel free to star or watch the repository.
+CodeRabbit skips automatic PR reviews while the repository is under 10 stars. Starring the repository helps unlock automatic reviews for upcoming pull requests.
 
 Everyone here follows the [Code of Conduct](CODE_OF_CONDUCT.md).

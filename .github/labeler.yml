@@ -1,0 +1,41 @@
+lean:
+  - changed-files:
+      - any-glob-to-any-file:
+          - SqlScorecard/**
+          - SqlScorecard.lean
+          - lakefile.toml
+          - lean-toolchain
+
+rules:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/sql_rewrite_scorecard/**
+          - schema_gate.py
+          - optimizer_audit.py
+
+tests:
+  - changed-files:
+      - any-glob-to-any-file:
+          - tests/**
+          - engines/**
+          - benchmarks/**
+          - examples/**
+
+documentation:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*.md"
+          - docs/**
+          - CITATION.cff
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**
+          - scripts/**
+          - action.yml
+
+playground:
+  - changed-files:
+      - any-glob-to-any-file:
+          - playground/**
