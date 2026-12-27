@@ -40,19 +40,35 @@ from sql_rewrite_scorecard.tokens import (
 )
 
 
-def _has_nonnull_coalesce_arg(
+def _has_nonnull_fallback_arg(
     tokens: list[Token],
     node: JoinNode,
     tables: dict[str, str],
     columns: dict[str, dict[str, str]],
 ) -> bool:
-    if len(tokens) < 3 or not is_word(tokens, 0, "COALESCE") or not is_punct(tokens, 1, "("):
+    """Whether a COALESCE or IFNULL expression can never yield NULL.
+
+    COALESCE returns its first non-NULL argument, so one non-null literal anywhere
+    makes the result non-null. IFNULL takes two arguments and falls back to the
+    second, so only a non-null second argument guarantees the same.
+    """
+    if len(tokens) < 3 or not is_punct(tokens, 1, "("):
         return False
-    close_idx = find_matching_paren(tokens, 1)
-    if close_idx != len(tokens) - 1:
-        return False
-    args = split_top_level_commas(tokens[2:close_idx])
-    return any(is_nonnull_literal(unwrap_parens(arg), node, tables, columns) for arg in args if arg)
+    if is_word(tokens, 0, "COALESCE"):
+        close_idx = find_matching_paren(tokens, 1)
+        if close_idx != len(tokens) - 1:
+            return False
+        args = split_top_level_commas(tokens[2:close_idx])
+        return any(is_nonnull_literal(unwrap_parens(arg), node, tables, columns) for arg in args if arg)
+    if is_word(tokens, 0, "IFNULL"):
+        close_idx = find_matching_paren(tokens, 1)
+        if close_idx != len(tokens) - 1:
+            return False
+        args = [arg for arg in split_top_level_commas(tokens[2:close_idx]) if arg]
+        return len(args) == 2 and is_nonnull_literal(
+            unwrap_parens(args[1]), node, tables, columns
+        )
+    return False
 
 
 def check_rule02_count(
@@ -92,7 +108,7 @@ def check_rule02_count(
             if (
                 not unwrapped_arg
                 or is_nonnull_literal(unwrapped_arg, node, tables, columns)
-                or _has_nonnull_coalesce_arg(unwrapped_arg, node, tables, columns)
+                or _has_nonnull_fallback_arg(unwrapped_arg, node, tables, columns)
             ):
                 continue
             if is_null_literal(unwrapped_arg):
