@@ -76,6 +76,16 @@ def _parse_first_order_item(branch_tokens: list[Token]) -> tuple[list[Token], bo
     return unwrap_parens(item), is_asc, has_nulls_last
 
 
+def _rule13_finding(
+    source: str, stmt_index: int, line: int, stmt_sql: str, label: str, allowed: bool, reason: str, theorem: str
+) -> list[QueryFinding]:
+    return [
+        QueryFinding(
+            source, stmt_index, line, label, "", allowed, reason, stmt_sql, rule="rule13", lean_theorem=theorem
+        )
+    ]
+
+
 def check_rule13_min_limit(
     conn: sqlite3.Connection,
     branch_tokens: list[Token],
@@ -99,45 +109,37 @@ def check_rule13_min_limit(
         return []
 
     if is_null_literal(expr_tokens):
-        return [
-            QueryFinding(
-                source=source,
-                statement_index=stmt_index,
-                line=line,
-                outer_column="NULL",
-                inner_column="",
-                allowed=False,
-                reason="Blocked: ORDER BY NULL ASC LIMIT 1 sorts literal NULL instead of a verified NOT NULL column.",
-                query=stmt_sql,
-                rule="rule13",
-                lean_theorem="rule13_unsound_nullable",
-            )
-        ]
+        return _rule13_finding(
+            source,
+            stmt_index,
+            line,
+            stmt_sql,
+            "NULL",
+            False,
+            "Blocked: ORDER BY NULL ASC LIMIT 1 sorts literal NULL instead of a verified NOT NULL column.",
+            "rule13_unsound_nullable",
+        )
 
     col_ref = is_shadowed_bool_column(expr_tokens, node, tables, columns) or parse_bare_column_ref(expr_tokens)
     if col_ref is None:
         expr_label = format_tokens(expr_tokens)
-        return [
-            QueryFinding(
-                source=source,
-                statement_index=stmt_index,
-                line=line,
-                outer_column=expr_label,
-                inner_column="",
-                allowed=has_nulls_last,
-                reason=(
-                    f"Allowed: ORDER BY {expr_label} ASC NULLS LAST places NULL values last."
-                    if has_nulls_last
-                    else (
-                        f"Blocked: ORDER BY {expr_label} ASC LIMIT 1 sorts an expression whose "
-                        "non-nullability cannot be verified against the schema without NULLS LAST."
-                    )
-                ),
-                query=stmt_sql,
-                rule="rule13",
-                lean_theorem="rule13_sound_not_null" if has_nulls_last else "rule13_unsound_nullable",
-            )
-        ]
+        return _rule13_finding(
+            source,
+            stmt_index,
+            line,
+            stmt_sql,
+            expr_label,
+            has_nulls_last,
+            (
+                f"Allowed: ORDER BY {expr_label} ASC NULLS LAST places NULL values last."
+                if has_nulls_last
+                else (
+                    f"Blocked: ORDER BY {expr_label} ASC LIMIT 1 sorts an expression whose "
+                    "non-nullability cannot be verified against the schema without NULLS LAST."
+                )
+            ),
+            "rule13_sound_not_null" if has_nulls_last else "rule13_unsound_nullable",
+        )
 
     info = inspect_column_nullability(conn, col_ref, node, tables, columns)
     scopes = [node]
@@ -180,20 +182,7 @@ def check_rule13_min_limit(
             f"ORDER BY {info.label} ASC LIMIT 1 matches MIN({info.label})."
         )
 
-    return [
-        QueryFinding(
-            source=source,
-            statement_index=stmt_index,
-            line=line,
-            outer_column=info.label,
-            inner_column="",
-            allowed=allowed,
-            reason=reason,
-            query=stmt_sql,
-            rule="rule13",
-            lean_theorem=theorem,
-        )
-    ]
+    return _rule13_finding(source, stmt_index, line, stmt_sql, info.label, allowed, reason, theorem)
 
 
 __all__ = ["check_rule13_min_limit"]
