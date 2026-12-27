@@ -63,4 +63,6 @@ AI tools are welcome. Say so in the pull request, and only send code that you ha
 - Every `.py`, `.lean` and `.sql` file starts with the two-line Apache-2.0 header. Python files stay under 450 lines.
 - Line endings are LF.
 
+If you find the project useful or want to catch new issues and releases, feel free to star or watch the repository.
+
 Everyone here follows the [Code of Conduct](CODE_OF_CONDUCT.md).

@@ -258,6 +258,14 @@ python3 examples/quickstart.py
 python3 scripts/check_spdx.py
 ```
 
+## Contributors
+
+Thanks to everyone who has added SQL rules, tests, proofs, and examples to this project.
+
+[![Contributors](https://contrib.rocks/image?repo=zuhalsicim/sql-rewrite-scorecard)](https://github.com/zuhalsicim/sql-rewrite-scorecard/graphs/contributors)
+
+If you find the tool useful or want to follow new rules and releases, feel free to star or watch the repository.
+
 ## Citation and License
 
 Citation metadata is in [CITATION.cff](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/CITATION.cff) (DOI: [10.5281/zenodo.24952531](https://doi.org/10.5281/zenodo.24952531)).
