@@ -52,6 +52,23 @@ class TestRewriteRules(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_rule02_count_ifnull_with_a_non_null_literal(self) -> None:
+        conn = multi_rule_schema_conn()
+        try:
+            safe = scan_sql_text(
+                conn, "SELECT COUNT(IFNULL(m.note, '')), COUNT(IFNULL(m.note, 0)) FROM m"
+            )
+            self.assertEqual(safe, [])
+
+            blocked = scan_sql_text(
+                conn, "SELECT COUNT(IFNULL(m.note, NULL)), COUNT(IFNULL(m.note, m.note)) FROM m"
+            )
+            self.assertEqual(len(blocked), 2)
+            self.assertTrue(all(not item.allowed for item in blocked))
+            self.assertTrue(all(item.rule == "rule02" for item in blocked))
+        finally:
+            conn.close()
+
     def test_rule04_tautology_or_sound_nullable_and_outer_join(self) -> None:
         conn = multi_rule_schema_conn()
         try:
