@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 
 from sql_rewrite_scorecard.ast_visitors import analyze_query_tokens, collect_not_in_sites, format_ref
-from sql_rewrite_scorecard.models import CONSTANT, COUNT_STAR, ColumnRef, GateDecision, JoinNode, NotInSite
+from sql_rewrite_scorecard.models import COALESCE, CONSTANT, COUNT_STAR, ColumnRef, GateDecision, JoinNode, NotInSite
 from sql_rewrite_scorecard.nullability import (
     IDENT_RE,
     binding_scope,
@@ -278,7 +278,7 @@ def _check_never_null_subquery(
     guarded: bool,
     returns: str,
 ) -> GateDecision:
-    """Check x NOT IN (SELECT 1 FROM r) or (SELECT COUNT(*) FROM r): no NULL inside, so only x matters."""
+    """When the subquery cannot return NULL, only the outer column matters."""
     label = f"{alias or table}.{column}"
     if guarded:
         return GateDecision(
@@ -350,11 +350,11 @@ def evaluate_not_in_site(
                     "Blocked: could not resolve NOT IN subquery projection to a single base table column.",
                 ),
             )
-        if inner_ref in (CONSTANT, COUNT_STAR):
-            # GROUP BY ROLLUP (1) groups by the constant itself, so its total row can be NULL.
+        if inner_ref in (CONSTANT, COUNT_STAR, COALESCE):
+            # A grouping expression (constant or COALESCE) can be NULL in a ROLLUP total row.
             # COUNT(*) is still a number in a total row.
-            block = _total_row_block(outer_label, None, [inner_node]) if inner_ref == CONSTANT else None
-            returns = "a constant" if inner_ref == CONSTANT else COUNT_STAR
+            block = _total_row_block(outer_label, None, [inner_node]) if inner_ref != COUNT_STAR else None
+            returns = "a constant" if inner_ref == CONSTANT else inner_ref
             decision = block or _check_never_null_subquery(
                 conn, outer_table, outer_col, outer_alias, outer_scope, site.lhs_guarded, returns
             )

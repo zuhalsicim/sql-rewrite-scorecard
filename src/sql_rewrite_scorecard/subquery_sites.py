@@ -9,7 +9,8 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 
-from sql_rewrite_scorecard.models import CONSTANT, COUNT_STAR, ColumnRef, JoinNode, NotInSite, QueryAnalysis, Token
+from sql_rewrite_scorecard.models import ColumnRef, JoinNode, NotInSite, QueryAnalysis, Token
+from sql_rewrite_scorecard.select_targets import non_null_select_target
 from sql_rewrite_scorecard.tokens import (
     FROM_STOP_KEYWORDS,
     JOIN_START_KEYWORDS,
@@ -19,7 +20,6 @@ from sql_rewrite_scorecard.tokens import (
     extract_clause_slices,
     find_matching_open_paren,
     find_matching_paren,
-    is_function_call,
     is_punct,
     is_subquery_tokens,
     is_word,
@@ -332,24 +332,6 @@ def has_total_row(tokens: list[Token]) -> bool:
     )
 
 
-def _is_constant(tokens: list[Token]) -> bool:
-    # TRUE and FALSE are left out: SQLite reads them as columns if the table has them.
-    unwrapped = unwrap_parens(tokens)
-    if len(unwrapped) == 2 and unwrapped[0] in (("OTHER", "-"), ("OTHER", "+")):
-        return unwrapped[1][0] == "NUM"
-    return len(unwrapped) == 1 and unwrapped[0][0] in ("NUM", "STR")
-
-
-def _is_count_star(tokens: list[Token]) -> bool:
-    unwrapped = unwrap_parens(tokens)
-    return (
-        len(unwrapped) == 4
-        and is_function_call(unwrapped, 0, "COUNT")
-        and unwrapped[2][1] == "*"
-        and is_punct(unwrapped, 3, ")")
-    )
-
-
 def extract_select_target(branch: list[Token]) -> ColumnRef | str | None:
     unwrapped = unwrap_parens(branch)
     if not is_word(unwrapped, 0, "SELECT"):
@@ -384,9 +366,7 @@ def extract_select_target(branch: list[Token]) -> ColumnRef | str | None:
         and (proj[-2][0] in ("WORD", "IDENT", "STR", "NUM") or is_punct(proj, len(proj) - 2, ")"))
     ):
         proj = proj[:-1]
-    if _is_count_star(proj):
-        return COUNT_STAR
-    return CONSTANT if _is_constant(proj) else parse_bare_column_ref(proj)
+    return non_null_select_target(proj) or parse_bare_column_ref(proj)
 
 
 def extract_subquery_branches_with(
