@@ -56,3 +56,6 @@ open SqlScorecard
 #print axioms rule12_counterexample_sum_div_count_star
 #print axioms rule12_unsound_nullable
 #print axioms rule12_sound_not_null
+
+#print axioms countZero_unsound_inner_join
+#print axioms countZero_sound_left_join

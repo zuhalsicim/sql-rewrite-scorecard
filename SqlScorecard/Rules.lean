@@ -612,4 +612,47 @@ theorem rule12_sound_not_null (rows : List Int) :
     sqlAvg (rows.map some) = sqlSumDivCountStar (rows.map some) := by
   simp only [sqlAvg, sqlSumDivCountStar, rule02_sound_not_null]
 
+/- ## Correlated COUNT(*) = 0 and the missing group (#25)
+
+The lists contain non-null d.id and e.d_id values. GROUP BY e.d_id gives
+at most one group per key, so a lookup suffices for each occurrence of d.id.
+-/
+
+private def matchingChildren (id : Int) (children : List Int) : List (Option Int) :=
+  (children.filter (fun key => intEqBool key id)).map some
+
+/-- A scalar aggregate counts even the empty input. -/
+def correlatedCountZero (parents children : List Int) : List Int :=
+  parents.filter fun id => sqlCountStar (matchingChildren id children) == 0
+
+/-- Lookup of the grouped count. An empty input produces no group. -/
+private def groupedCount (id : Int) (children : List Int) : Option Int :=
+  let rows := matchingChildren id children
+  if rows.isEmpty then none else some (Int.ofNat (sqlCountStar rows))
+
+/-- INNER JOIN drops missing groups before testing c.n = 0. -/
+def innerJoinCountZero (parents children : List Int) : List Int :=
+  parents.filter fun id =>
+    match groupedCount id children with
+    | none => false
+    | some n => whereAccepts (sqlEq (some n) (some 0))
+
+/-- LEFT JOIN supplies NULL for a missing count, then COALESCE supplies zero. -/
+def leftJoinCountZero (parents children : List Int) : List Int :=
+  parents.filter fun id =>
+    whereAccepts (sqlEq (sqlCoalesce (groupedCount id children) (some 0)) (some 0))
+
+theorem countZero_unsound_inner_join :
+    correlatedCountZero [1, 2] [1] = [2] ∧ innerJoinCountZero [1, 2] [1] = [] := by
+  decide
+
+/-- Each parent occurrence is preserved independently, including duplicate ids. -/
+theorem countZero_sound_left_join (parents children : List Int) :
+    correlatedCountZero parents children = leftJoinCountZero parents children := by
+  unfold correlatedCountZero leftJoinCountZero
+  apply congrArg (fun p : Int → Bool => parents.filter p)
+  funext id
+  unfold groupedCount
+  cases matchingChildren id children <;> rfl
+
 end SqlScorecard
