@@ -526,11 +526,6 @@ def _parse_is_distinct_predicate(
     if idx == 0 or idx == len(unwrapped) - 1:
         return None
 
-    if is_word(unwrapped, idx + 1, "NULL"):
-        return None
-    if is_word(unwrapped, idx + 1, "NOT") and is_word(unwrapped, idx + 2, "NULL"):
-        return None
-
     if is_word(unwrapped, idx + 1, "NOT"):
         if idx + 2 >= len(unwrapped):
             return None
@@ -542,6 +537,8 @@ def _parse_is_distinct_predicate(
         rhs = unwrapped[idx + 1 :]
         op = "IS"
     if not lhs or not rhs:
+        return None
+    if len(rhs) == 1 and is_word(rhs, 0, "NULL", "TRUE", "FALSE", "UNKNOWN"):
         return None
     return lhs, op, rhs
 
