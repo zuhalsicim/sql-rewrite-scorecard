@@ -303,31 +303,27 @@ class TestSqliteScorecardOracle(unittest.TestCase):
         self.assertEqual(run_db(ddl_empty, q_avg), run_db(ddl_empty, q_sum_count))
         self.assertEqual(run_db(ddl_empty, q_avg), [(None,)])
 
-
     def test_sum_of_addition_vs_sum_plus_sum_with_nulls(self) -> None:
-        q_sum_add = "SELECT SUM(a + b) FROM t"
-        q_add_sums = "SELECT SUM(a) + SUM(b) FROM t"
-
-        # Nullable column: a + b is NULL when either operand is NULL, so SUM(a + b) skips the row
+        # Issue #24: the inner SUM skips the second row only before splitting.
         ddl_null = [
-            "CREATE TABLE t (a INT, b INT);",
+            "CREATE TABLE t (a INT NOT NULL, b INT);",
             "INSERT INTO t VALUES (1, 10), (2, NULL);",
         ]
-        self.assertEqual(run_db(ddl_null, q_sum_add), [(11,)])
-        self.assertEqual(run_db(ddl_null, q_add_sums), [(13,)])
-
-        # Both columns NOT NULL: exact equivalence restored
         ddl_nn = [
             "CREATE TABLE t (a INT NOT NULL, b INT NOT NULL);",
             "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30);",
         ]
-        self.assertEqual(run_db(ddl_nn, q_sum_add), [(66,)])
-        self.assertEqual(run_db(ddl_nn, q_add_sums), [(66,)])
-
-        # Empty table: both return NULL
-        ddl_empty = ["CREATE TABLE t (a INT NOT NULL, b INT NOT NULL);"]
-        self.assertEqual(run_db(ddl_empty, q_sum_add), [(None,)])
-        self.assertEqual(run_db(ddl_empty, q_add_sums), [(None,)])
+        ddl_empty = ddl_nn[:1]
+        for combined, split in (
+            ("SELECT SUM(a + b) FROM t", "SELECT SUM(a) + SUM(b) FROM t"),
+            ("SELECT SUM(SUM(a + b)) OVER () FROM t", "SELECT SUM(SUM(a) + SUM(b)) OVER () FROM t"),
+        ):
+            with self.subTest(query=combined):
+                self.assertEqual(run_db(ddl_null, combined), [(11,)])
+                self.assertEqual(run_db(ddl_null, split), [(13,)])
+                for query in (combined, split):
+                    self.assertEqual(run_db(ddl_nn, query), [(66,)])
+                    self.assertEqual(run_db(ddl_empty, query), [(None,)])
 
     def test_correlated_count_zero_vs_inner_and_left_join(self) -> None:
         q_correlated = "SELECT d.id FROM d WHERE (SELECT COUNT(*) FROM e WHERE e.d_id = d.id) = 0 ORDER BY d.id"

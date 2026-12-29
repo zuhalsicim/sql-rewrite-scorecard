@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
 
 from sql_rewrite_scorecard.ast_visitors import parse_bare_column_ref
 from sql_rewrite_scorecard.models import JoinNode, QueryFinding, Token
@@ -38,18 +39,25 @@ def _is_binary_add_op(tokens: list[Token], idx: int) -> bool:
 def _addends(tokens: list[Token], sign: int = 1) -> list[tuple[int, list[Token]]]:
     """Split an expression on top-level + / -, preserving sign across parentheses."""
     expr = unwrap_parens(tokens)
+    if is_subquery_tokens(expr):
+        return [(sign, tokens)]
     parts: list[tuple[int, list[Token]]] = []
-    depth = start = 0
+    depth = case_depth = start = 0
     current_sign = sign
     for idx in range(len(expr)):
-        if is_punct(expr, idx, "(") or is_word(expr, idx, "CASE"):
+        if is_punct(expr, idx, "("):
             depth += 1
-        elif is_punct(expr, idx, ")") or is_word(expr, idx, "END"):
+        elif is_punct(expr, idx, ")"):
             depth -= 1
-        elif depth == 0 and _is_binary_add_op(expr, idx):
-            parts.append((current_sign, expr[start:idx]))
-            current_sign = sign if expr[idx][1] == "+" else -sign
-            start = idx + 1
+        elif depth == 0:
+            if is_word(expr, idx, "CASE"):
+                case_depth += 1
+            elif is_word(expr, idx, "END"):
+                case_depth = max(0, case_depth - 1)
+            elif case_depth == 0 and _is_binary_add_op(expr, idx):
+                parts.append((current_sign, expr[start:idx]))
+                current_sign = sign if expr[idx][1] == "+" else -sign
+                start = idx + 1
     if not parts:
         if (
             len(expr) > 2
@@ -114,24 +122,19 @@ def _judge(
     return labels, problem
 
 
-def _iter_sum_arg_slices(branch_tokens: list[Token]) -> list[list[Token]]:
-    """Return argument token slices for top-level SUM(...) calls outside subqueries."""
-    slices: list[list[Token]] = []
+def _iter_sum_arg_slices(branch_tokens: list[Token]) -> Iterator[list[Token]]:
+    """Visit all SUM calls in this scope, including those nested in window aggregates."""
     pos = 0
-    limit = len(branch_tokens)
-    while pos < limit:
+    while pos < len(branch_tokens):
         if is_punct(branch_tokens, pos, "("):
             close = find_matching_paren(branch_tokens, pos)
-            if is_subquery_tokens(branch_tokens[pos + 1 : close]):
+            inner = branch_tokens[pos + 1 : close]
+            if is_subquery_tokens(inner):
                 pos = close + 1
                 continue
-        if is_function_call(branch_tokens, pos, "SUM"):
-            close = find_matching_paren(branch_tokens, pos + 1)
-            slices.append(branch_tokens[pos + 2 : close])
-            pos = close + 1
-            continue
+            if is_function_call(branch_tokens, pos - 1, "SUM"):
+                yield inner
         pos += 1
-    return slices
 
 
 def check_rule14_sum_of_addition(
