@@ -43,7 +43,7 @@ from sql_rewrite_scorecard.rewrite_rules import (
 )
 from sql_rewrite_scorecard.rule09_coalesce import check_rule09_coalesce_add
 from sql_rewrite_scorecard.rule13_min_limit import check_rule13_min_limit
-from sql_rewrite_scorecard.rule16_null_comparison import check_rule16_null_comparison
+from sql_rewrite_scorecard.rule16_null_comparison import check_rule16_null_comparison, check_rule16_simple_case
 from sql_rewrite_scorecard.rule_sum import check_rule14_sum_of_addition
 from sql_rewrite_scorecard.tokens import (
     extract_case_when_predicates,
@@ -245,19 +245,11 @@ def scan_sql_text(
                 )
         if extra_rules:
             try:
-                findings.extend(
-                    _scan_block_extra_rules(
-                        conn,
-                        tokens,
-                        extra_rules,
-                        tables,
-                        columns,
-                        source=source,
-                        stmt_index=stmt_index,
-                        line=line,
-                        stmt_sql=stmt_sql,
-                    )
-                )
+                ctx = {"source": source, "stmt_index": stmt_index, "line": line, "stmt_sql": stmt_sql}
+                if "rule16" in extra_rules:
+                    # Walk the whole statement once, including CASE expressions inside subqueries.
+                    findings.extend(check_rule16_simple_case(tokens, **ctx))
+                findings.extend(_scan_block_extra_rules(conn, tokens, extra_rules, tables, columns, **ctx))
             except ValueError as exc:
                 findings.append(
                     QueryFinding(
