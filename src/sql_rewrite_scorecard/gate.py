@@ -44,7 +44,10 @@ from sql_rewrite_scorecard.rewrite_rules import (
 from sql_rewrite_scorecard.rule09_coalesce import check_rule09_coalesce_add
 from sql_rewrite_scorecard.rule10_where_filter import build_rule10_where_context
 from sql_rewrite_scorecard.rule13_min_limit import check_rule13_min_limit
-from sql_rewrite_scorecard.rule16_null_comparison import check_rule16_null_comparison
+from sql_rewrite_scorecard.rule16_null_comparison import (
+    check_rule16_null_comparison,
+    extract_simple_case_null_comparisons,
+)
 from sql_rewrite_scorecard.rule_sum import check_rule14_sum_of_addition
 from sql_rewrite_scorecard.tokens import (
     extract_case_when_predicates,
@@ -164,7 +167,11 @@ def _scan_block_extra_rules(
                     )
 
             if "rule16" in active_rules:
-                for clause in predicate_clauses:
+                null_cmp_clauses = [
+                    *predicate_clauses,
+                    *extract_simple_case_null_comparisons(branch_unwrapped),
+                ]
+                for clause in null_cmp_clauses:
                     findings.extend(
                         check_rule16_null_comparison(clause, **ctx)
                     )
