@@ -612,6 +612,33 @@ theorem rule12_sound_not_null (rows : List Int) :
     sqlAvg (rows.map some) = sqlSumDivCountStar (rows.map some) := by
   simp only [sqlAvg, sqlSumDivCountStar, rule02_sound_not_null]
 
+/- ## Rule 15: `IS DISTINCT FROM` to `<>` and `IS NOT DISTINCT FROM` to `=` -/
+
+/-- SQL `a IS DISTINCT FROM b` (SQLite `a IS NOT b`) returns `TRUE` for a single `NULL`. -/
+def sqlIsDistinctFrom (a b : Option Int) : SQLBool :=
+  if optIntEqBool a b then .f else .t
+
+/-- SQL `a IS NOT DISTINCT FROM b` (SQLite `a IS b`) returns `TRUE` for two `NULL`s. -/
+def sqlIsNotDistinctFrom (a b : Option Int) : SQLBool :=
+  if optIntEqBool a b then .t else .f
+
+/-- `1 IS DISTINCT FROM NULL` is `TRUE`, while `1 <> NULL` is `UNKNOWN` and fails `WHERE`. -/
+theorem rule15_distinct_unsound_nullable :
+    whereAccepts (sqlIsDistinctFrom (some 1) none) ≠
+    whereAccepts (sqlNeq (some 1) none) := by
+  decide
+
+/-- `NULL IS NOT DISTINCT FROM NULL` is `TRUE`, while `NULL = NULL` is `UNKNOWN` and fails `WHERE`. -/
+theorem rule15_not_distinct_unsound_nullable :
+    whereAccepts (sqlIsNotDistinctFrom none none) ≠ whereAccepts (sqlEq none none) := by
+  decide
+
+theorem rule15_distinct_sound_not_null (a b : Int) :
+    sqlIsDistinctFrom (some a) (some b) = sqlNeq (some a) (some b) := rfl
+
+theorem rule15_not_distinct_sound_not_null (a b : Int) :
+    sqlIsNotDistinctFrom (some a) (some b) = sqlEq (some a) (some b) := rfl
+
 /- ## Correlated COUNT(*) = 0 and the missing group (#25)
 
 The lists contain non-null d.id and e.d_id values. GROUP BY e.d_id gives
