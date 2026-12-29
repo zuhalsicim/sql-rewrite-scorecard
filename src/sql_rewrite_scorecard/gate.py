@@ -122,8 +122,13 @@ def _scan_block_extra_rules(
             if active_rules & frozenset({"rule04", "rule05", "rule10", "rule15", "rule16"})
             else []
         )
-        join_on_clauses = (
-            extract_join_on_clauses(branch_unwrapped)
+        predicate_clauses = (
+            [
+                *where_clauses,
+                *extract_join_on_clauses(branch_unwrapped),
+                *extract_clause_slices(branch_unwrapped, frozenset({"HAVING"})),
+                *extract_case_when_predicates(branch_unwrapped),
+            ]
             if active_rules & frozenset({"rule10", "rule15", "rule16"})
             else []
         )
@@ -138,21 +143,13 @@ def _scan_block_extra_rules(
         if "rule09" in active_rules:
             findings.extend(check_rule09_coalesce_add(conn, branch_unwrapped, scope, tables, columns, **ctx))
         if "rule10" in active_rules:
-            self_equality_clauses = list(where_clauses)
-            self_equality_clauses.extend(join_on_clauses)
-            self_equality_clauses.extend(extract_clause_slices(branch_unwrapped, frozenset({"HAVING"})))
-            self_equality_clauses.extend(extract_case_when_predicates(branch_unwrapped))
-            for clause in self_equality_clauses:
+            for clause in predicate_clauses:
                 findings.extend(check_rule10_self_equality(conn, clause, scope, tables, columns, **ctx))
         if "rule15" in active_rules:
-            for clause in (*where_clauses, *join_on_clauses):
+            for clause in predicate_clauses:
                 findings.extend(check_rule15_is_distinct_from(conn, clause, scope, tables, columns, **ctx))
         if "rule16" in active_rules:
-            null_cmp_clauses = list(where_clauses)
-            null_cmp_clauses.extend(join_on_clauses)
-            null_cmp_clauses.extend(extract_clause_slices(branch_unwrapped, frozenset({"HAVING"})))
-            null_cmp_clauses.extend(extract_case_when_predicates(branch_unwrapped))
-            for clause in null_cmp_clauses:
+            for clause in predicate_clauses:
                 findings.extend(check_rule16_null_comparison(clause, **ctx))
         if "rule12" in active_rules:
             findings.extend(check_rule12_avg(conn, branch_unwrapped, scope, tables, columns, **ctx))
