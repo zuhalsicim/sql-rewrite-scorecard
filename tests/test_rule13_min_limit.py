@@ -11,6 +11,8 @@ from contextlib import closing
 
 from schema_gate import scan_sql_text
 
+from sql_rewrite_scorecard.rule13_min_limit import _resolve_order_alias
+from sql_rewrite_scorecard.tokens import tokenize_sql
 from tests._helpers import multi_rule_schema_conn
 
 
@@ -332,6 +334,16 @@ class TestRule13MinLimit(unittest.TestCase):
                         scan_sql_text(conn, query, rules="rule13"),
                         [],
                     )
+
+    def test_order_alias_non_select_input(self) -> None:
+        order_tokens = tokenize_sql("x")
+        self.assertEqual(
+            _resolve_order_alias(
+                tokenize_sql("VALUES (1)"),
+                order_tokens,
+            ),
+            (order_tokens, False),
+        )
 
 if __name__ == "__main__":
     unittest.main()
