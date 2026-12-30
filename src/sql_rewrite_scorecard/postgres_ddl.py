@@ -15,6 +15,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from sql_rewrite_scorecard.models import Token
+from sql_rewrite_scorecard.postgres_domains import Domains, _check_forbids_null
 from sql_rewrite_scorecard.tokens import (
     find_matching_paren,
     is_punct,
@@ -22,7 +23,6 @@ from sql_rewrite_scorecard.tokens import (
     split_sql_statements,
     split_top_level_commas,
     tokenize_sql,
-    unwrap_parens,
 )
 
 # Text that the shared tokenizer would misread: psql commands, COPY data, $$ bodies and E'' strings.
@@ -50,6 +50,8 @@ class Column:
     name: str
     not_null: bool = False
     collation: str | None = None
+    type_name: tuple[str | None, str] | None = None  # as written, for a type that may be a domain
+    domain_not_null: bool = False  # the NOT NULL comes from its domain, so DROP NOT NULL takes it away
 
 
 @dataclass
@@ -146,47 +148,13 @@ def _read_collation(tokens: list[Token]) -> str | None:
     return "NOCASE" if any(is_word(tokens, idx, "CITEXT") for idx in range(min(3, len(tokens)))) else None
 
 
-def _check_forbids_null(tokens: list[Token]) -> set[str]:
-    """Return the columns a CHECK expression forbids to be NULL, such as y in y IS NOT NULL.
-
-    Only a plain name IS NOT NULL counts, alone or joined by AND at the top level, so
-    CHECK (y > 0) and CHECK (y IS NOT NULL OR y > 0) forbid nothing here. A top-level
-    BETWEEN or CASE is left alone too, because its ANDs do not join conjuncts.
-    """
-    tokens = unwrap_parens(tokens)
-    conjuncts: list[list[Token]] = []
-    depth = 0
-    start = 0
-    for idx, token in enumerate(tokens):
-        if token == ("PUNCT", "("):
-            depth += 1
-        elif token == ("PUNCT", ")"):
-            depth -= 1
-        elif depth == 0 and is_word(tokens, idx, "OR", "BETWEEN", "CASE"):
-            return set()
-        elif depth == 0 and is_word(tokens, idx, "AND"):
-            conjuncts.append(tokens[start:idx])
-            start = idx + 1
-    conjuncts.append(tokens[start:])
-    if len(conjuncts) > 1:
-        return set().union(*(_check_forbids_null(part) for part in conjuncts))
-    if (
-        len(tokens) == 4
-        and _is_name(tokens, 0)
-        and is_word(tokens, 1, "IS")
-        and is_word(tokens, 2, "NOT")
-        and is_word(tokens, 3, "NULL")
-    ):
-        return {_name(tokens[0])}
-    return set()
-
-
 class PostgresSchema:
     """The tables of a schema file after all of its statements."""
 
     def __init__(self) -> None:
         self.tables: dict[tuple[str | None, str], Table] = {}
         self.created_twice: set[str] = set()
+        self.domains = Domains()  # the domains of the file, and whether each forbids NULL
 
     def read(self, sql: str) -> None:
         for line, stmt in split_sql_statements(_plain_text(sql)):
@@ -206,6 +174,8 @@ class PostgresSchema:
         return other_spelling[0] if len(same_name) == 1 and other_spelling else None
 
     def _statement(self, tokens: list[Token]) -> None:
+        if self.domains.read(self, tokens):
+            return
         if is_word(tokens, 0, "CREATE"):
             idx = 1
             while is_word(tokens, idx, "GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED", "FOREIGN"):
@@ -307,7 +277,12 @@ class PostgresSchema:
             raise ValueError("expected a column name")
         key = _name(tokens[0])
         rest = tokens[1:]
-        table.columns.setdefault(key, Column(key, collation=_read_collation(rest)))
+        column = table.columns.setdefault(key, Column(key, collation=_read_collation(rest)))
+        if rest:
+            column.type_name = _read_name(rest, 0)[:2]
+            if self.domains.forbids(*column.type_name):
+                table.set_not_null(key)
+                column.domain_not_null = True
         if rest and rest[0][0] == "WORD" and rest[0][1].upper() in SERIAL_TYPES:
             table.set_not_null(key)
         depth = 0
@@ -328,6 +303,7 @@ class PostgresSchema:
             ):
                 named = idx >= 2 and is_word(rest, idx - 2, "CONSTRAINT") and is_word(rest, idx, "NOT")
                 table.set_not_null(key, _name(rest[idx - 1]) if named else None)
+                column.domain_not_null = False  # the column's own NOT NULL outlives ALTER DOMAIN DROP NOT NULL
 
     def _add_constraint(self, table: Table, tokens: list[Token]) -> None:
         constraint = None
@@ -344,7 +320,10 @@ class PostgresSchema:
         elif is_word(tokens, 0, "NOT") and is_word(tokens, 1, "NULL") and _is_name(tokens, 2):
             # NOT VALID leaves old rows unchecked and NO INHERIT leaves out the inheriting tables.
             if len(tokens) == 3:
-                table.set_not_null(_name(tokens[2]), constraint)
+                key = _name(tokens[2])
+                table.set_not_null(key, constraint)
+                if key in table.columns:
+                    table.columns[key].domain_not_null = False
 
     def _read_check(
         self, table: Table, tokens: list[Token], idx: int, constraint: str | None, column: str | None = None
