@@ -42,7 +42,7 @@ CREATE TABLE public.sanctioned_accounts (
 """
 
 # Representative SQL candidates passed to pg-airman-mcp execute_sql or create_semantic_alias:
-# all five are valid read-only SELECTs that pass pglast AST validation cleanly.
+# all five are valid read-only SELECT queries that pass pglast AST validation cleanly.
 AIRMAN_CANDIDATE_QUERIES = [
     (
         "execute_sql: nullable NOT IN subquery",
