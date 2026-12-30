@@ -16,7 +16,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from sql_rewrite_scorecard.models import Token
-from sql_rewrite_scorecard.postgres_ddl import Column
+from sql_rewrite_scorecard.postgres_ddl import Column, _check_forbids_null
 from sql_rewrite_scorecard.tokens import (
     find_matching_paren,
     is_punct,
@@ -113,19 +113,43 @@ def _not_null(tokens: list[Token]) -> bool:
     return False
 
 
+def _enforced_check_not_null(tokens: list[Token]) -> set[str]:
+    """Return lowercased column names forced non-null by enforced CHECK clauses."""
+    found: set[str] = set()
+    depth = 0
+    i = 0
+    while i < len(tokens):
+        if is_punct(tokens, i, "("):
+            depth += 1
+            i += 1
+        elif is_punct(tokens, i, ")"):
+            depth -= 1
+            i += 1
+        elif depth == 0 and is_word(tokens, i, "CHECK") and is_punct(tokens, i + 1, "("):
+            close = find_matching_paren(tokens, i + 1)
+            not_enforced = is_word(tokens, close + 1, "NOT") and is_word(tokens, close + 2, "ENFORCED")
+            if not not_enforced:
+                found.update(name.lower() for name in _check_forbids_null(tokens[i + 2 : close]))
+            i = close + 1
+        else:
+            i += 1
+    return found
+
+
 @dataclass
 class MySQLTable:
     schema: str | None
     name: str
     columns: dict[str, Column] = field(default_factory=dict)
     declared_not_null: set[str] = field(default_factory=set)
+    check_not_null: set[str] = field(default_factory=set)
     primary_key: set[str] = field(default_factory=set)
     default_collation: str = MYSQL_DEFAULT_COLLATION
     readable: bool = True
 
     def refresh(self) -> None:
         for key, col in self.columns.items():
-            col.not_null = key in self.declared_not_null or key in self.primary_key
+            col.not_null = key in self.declared_not_null or key in self.primary_key or key in self.check_not_null
 
 
 class MySQLSchema:
@@ -179,7 +203,7 @@ class MySQLSchema:
             items = split_top_level_commas(tokens[pos + 1 : close])
             for item in items:
                 if is_word(item, 0, "CONSTRAINT"):
-                    idx = 2 if _is_name(item, 1) else 1
+                    idx = 2 if _is_name(item, 1) and not is_word(item, 1, *CONSTRAINT_WORDS) else 1
                     self._constraint(table, item[idx:])
                 elif is_word(item, 0, *CONSTRAINT_WORDS):
                     self._constraint(table, item)
@@ -212,10 +236,14 @@ class MySQLSchema:
         table.columns[key] = Column(name, collation=collate)
         if _not_null(rest):
             table.declared_not_null.add(key)
+        table.check_not_null.update(_enforced_check_not_null(rest))
         if any(is_word(rest, i, "PRIMARY") and is_word(rest, i + 1, "KEY") for i in range(len(rest))):
             table.primary_key.add(key)
 
     def _constraint(self, table: MySQLTable, item: list[Token]) -> None:
+        if is_word(item, 0, "CHECK"):
+            table.check_not_null.update(_enforced_check_not_null(item))
+            return
         if not is_word(item, 0, "PRIMARY"):
             return  # Other indexes and foreign keys do not prove non-nullability.
         pos = 2 if is_word(item, 1, "KEY") else 1
@@ -265,8 +293,10 @@ class MySQLSchema:
                     column.collation = collate or changed.default_collation
                     changed.columns[new] = column
                     changed.declared_not_null.discard(old)
+                    changed.check_not_null.discard(old)
                     if _not_null(rest):
                         changed.declared_not_null.add(new)
+                    changed.check_not_null.update(_enforced_check_not_null(rest))
                     if old in changed.primary_key:
                         changed.primary_key.remove(old)
                         changed.primary_key.add(new)
@@ -275,7 +305,7 @@ class MySQLSchema:
                 elif is_word(action, 0, "ADD"):
                     part = action[1:]
                     if is_word(part, 0, "CONSTRAINT"):
-                        part = part[2:] if _is_name(part, 1) else part[1:]
+                        part = part[2:] if _is_name(part, 1) and not is_word(part, 1, *CONSTRAINT_WORDS) else part[1:]
                     if not is_word(part, 0, "PRIMARY"):
                         raise ValueError("unsupported ALTER")
                     changed.primary_key.clear()
@@ -287,6 +317,7 @@ class MySQLSchema:
             changed.refresh()
             table.columns = changed.columns
             table.declared_not_null = changed.declared_not_null
+            table.check_not_null = changed.check_not_null
             table.primary_key = changed.primary_key
         except (IndexError, KeyError, ValueError):
             table.readable = False

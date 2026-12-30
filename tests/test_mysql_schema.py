@@ -165,3 +165,47 @@ class MySQLSchemaTests(unittest.TestCase):
         schema = MySQLSchema()
         schema.read("CREATE TABLE t (a int NOT NULL); ALTER TABLE t RENAME COLUMN a TO b;")
         self.assertFalse(schema.tables[None, "t"].readable)
+
+    def test_enforced_inline_and_table_check_not_null_constraints(self) -> None:
+        self.assertEqual(
+            flags(
+                "CREATE TABLE t ("
+                "id INT PRIMARY KEY, "
+                "x INT CHECK (x IS NOT NULL), "
+                "y INT CONSTRAINT chk_y CHECK ((y IS NOT NULL) AND y > 0) ENFORCED, "
+                "z INT, "
+                "w INT, "
+                "CONSTRAINT chk_z CHECK (`Z` IS NOT NULL AND w IS NOT NULL)"
+                ");"
+            ),
+            {"id": 1, "x": 1, "y": 1, "z": 1, "w": 1},
+        )
+        self.assertEqual(
+            flags("CREATE TABLE t (x INT, CONSTRAINT CHECK (x IS NOT NULL));"),
+            {"x": 1},
+        )
+
+    def test_not_enforced_and_disjunctive_check_constraints_stay_nullable(self) -> None:
+        self.assertEqual(
+            flags(
+                "CREATE TABLE t ("
+                "id INT PRIMARY KEY, "
+                "a INT CHECK (a IS NOT NULL) NOT ENFORCED, "
+                "b INT, "
+                "c INT, "
+                "d INT, "
+                "CONSTRAINT chk_b CHECK (b IS NOT NULL) NOT ENFORCED, "
+                "CHECK (c IS NOT NULL OR d > 0)"
+                ");"
+            ),
+            {"id": 1, "a": 0, "b": 0, "c": 0, "d": 0},
+        )
+
+    def test_modify_clears_previous_inline_check_not_null(self) -> None:
+        self.assertEqual(
+            flags(
+                "CREATE TABLE t (a INT CHECK (a IS NOT NULL), b INT); "
+                "ALTER TABLE t MODIFY a INT, MODIFY b INT CHECK (b IS NOT NULL);"
+            ),
+            {"a": 0, "b": 1},
+        )
