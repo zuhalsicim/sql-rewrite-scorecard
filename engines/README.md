@@ -39,9 +39,9 @@ print(query.collect().rows())  # [(1, 2, 7)], but 2 is not 7
 print(query.collect(optimizations=pl.QueryOptFlags(join_order=False)).rows())  # []
 ```
 
-Polars 1.35.2, 2.0.0 and 2.1.0 return no row, which is right.
+Polars 1.35.2, 2.0.0 and 2.1.0 return no row, which is right. Reported upstream in [pola-rs/polars#31920](https://github.com/pola-rs/polars/issues/31920).
 
-**Polars: a subquery in `HAVING` above `ROLLUP`.** The subquery is computed before the key becomes `NULL` in the total row, so the total row is kept or dropped by the value of some other row. `CUBE` and `GROUPING SETS` do the same.
+**Polars: a subquery in `HAVING` above `ROLLUP`.** The subquery is computed before the key becomes `NULL` in the total row, so the total row is kept or dropped by the value of some other row. `CUBE` and `GROUPING SETS` do the same. Fixed on Polars main in [pola-rs/polars#31835](https://github.com/pola-rs/polars/pull/31835).
 
 **sqlglot: a `NOT NULL` key above `ROLLUP`.** The total row has `NULL` in a column that was declared `NOT NULL`, and the optimizer still trusts the declaration. Known as [tobymao/sqlglot#9562](https://github.com/tobymao/sqlglot/issues/9562), closed as not planned.
 

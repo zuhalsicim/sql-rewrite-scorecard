@@ -48,7 +48,7 @@ Differential testing (`engines/compare.py`) and the Lean 4 outer-join audit (`OP
 | Engine / Optimizer | Finding | Reference |
 | :--- | :--- | :--- |
 | **`sqlglot` `30.38.0` / `30.41.0`** | 8/8 silent outer-join flips on `NOT NULL` columns (`meta["nonnull"]` not cleared on outer-join nullable side) + 5/1,320 mismatches above `ROLLUP` | [tobymao/sqlglot#9542](https://github.com/tobymao/sqlglot/issues/9542), [tobymao/sqlglot#9562](https://github.com/tobymao/sqlglot/issues/9562) |
-| **`Polars` `2.2.0`** | 33/2,940 wrong-row queries (`join_order` pushes filter onto a dropped column; `HAVING` subquery evaluated before `ROLLUP`/`CUBE` `NULL` total rows) | [engines/README.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/engines/README.md) |
+| **`Polars` `2.2.0`** | 33/2,940 wrong-row queries (`join_order` pushes filter onto a dropped column; `HAVING` subquery evaluated before `ROLLUP`/`CUBE` `NULL` total rows) | [pola-rs/polars#31920](https://github.com/pola-rs/polars/issues/31920), [pola-rs/polars#31835](https://github.com/pola-rs/polars/pull/31835), [engines/README.md](https://github.com/zuhalsicim/sql-rewrite-scorecard/blob/main/engines/README.md) |
 | **`DataFusion` `56.0.0`** | 1/4,040 wrong-row queries (constant `NULL` in `HAVING` pushed below aggregate) | [apache/datafusion#27117](https://github.com/apache/datafusion/pull/27117) |
 
 ## Try It on Your Own Queries
