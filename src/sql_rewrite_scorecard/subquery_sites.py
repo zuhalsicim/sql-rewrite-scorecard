@@ -10,6 +10,7 @@ from dataclasses import replace
 from functools import partial
 
 from sql_rewrite_scorecard.models import ColumnRef, JoinNode, NotInSite, QueryAnalysis, Token
+from sql_rewrite_scorecard.rule01_outer_filter import where_conjunct_spans
 from sql_rewrite_scorecard.select_targets import non_null_select_target
 from sql_rewrite_scorecard.tokens import (
     FROM_STOP_KEYWORDS,
@@ -424,6 +425,8 @@ def collect_not_in_sites_with(
         if is_word(branch_unwrapped, 0, "WITH"):
             sites.extend(collect(branch_unwrapped, ctes, enclosing=enclosing))
             continue
+        where_refs = not_null_filtered_refs(branch_unwrapped)
+        where_spans = where_conjunct_spans(branch_unwrapped) if where_refs else ()
         before_grouping = analyze_fn(branch_unwrapped, ctes).outer
         after_grouping = replace(
             before_grouping, total_row=before_grouping.total_row or has_total_row(branch_unwrapped)
@@ -450,6 +453,16 @@ def collect_not_in_sites_with(
                             inner_branches=tuple(inner_branches),
                             enclosing=enclosing,
                             lhs_guarded=not_in_lhs_guarded(branch_unwrapped, idx),
+                            outer_where_not_null=where_refs if any(
+                                next_idx == stop and (
+                                    (start < idx and is_word(branch_unwrapped, idx, "NOT")
+                                     and is_word(branch_unwrapped, idx + 1, "IN")
+                                     and parse_bare_column_ref(branch_unwrapped[start:idx]) is not None)
+                                    or (start == idx and not not_in_lhs_guarded(branch_unwrapped, idx)
+                                        and is_word(branch_unwrapped, idx, "NOT"))
+                                )
+                                for start, stop in where_spans
+                            ) else (),
                         )
                     )
                     sites.extend(collect(sub_tokens, ctes, enclosing=(node, *enclosing)))

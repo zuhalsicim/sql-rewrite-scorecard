@@ -197,3 +197,4 @@ class NotInSite:
     enclosing: tuple[JoinNode, ...] = ()
     # NOT (x IN (...) AND x IS NOT NULL): a NULL x cannot change the result.
     lhs_guarded: bool = False
+    outer_where_not_null: tuple[ColumnRef, ...] = ()

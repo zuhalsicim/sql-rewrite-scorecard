@@ -134,10 +134,9 @@ class TestRule1PrefixNot(unittest.TestCase):
         ):
             with self.subTest(pred=pred):
                 self.assertEqual(scan_sql_text(self.conn, f'SELECT x FROM dj WHERE {pred}', rules='rule01'), [])
-        # Without parentheses NOT binds first, so the guard is a separate condition
-        # and the nullable x is still checked.
+        # The separate top-level filter excludes NULL rows, so both spellings are safe.
         reference = 'SELECT x FROM dj WHERE x NOT IN (SELECT z FROM r) AND x IS NOT NULL'
-        self.assertFalse(scan_sql_text(self.conn, reference, rules='rule01')[0].allowed)
+        self.assertTrue(scan_sql_text(self.conn, reference, rules='rule01')[0].allowed)
         self.assert_same_finding(reference, 'SELECT x FROM dj WHERE NOT x IN (SELECT z FROM r) AND x IS NOT NULL')
 
     def test_select_projection_with_implicit_or_explicit_alias(self) -> None:
