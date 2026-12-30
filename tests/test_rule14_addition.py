@@ -33,6 +33,73 @@ class TestRule14Addition(unittest.TestCase):
                 self.assertIn("t.b is nullable", findings[0].reason)
         self.assertEqual(scan_sql_text(self.conn, "SELECT SUM(a) + SUM(b) FROM t", rules="rule14"), [])
 
+    def test_same_scope_where_not_null_filters_allow_nullable_terms(self) -> None:
+        self.conn.executescript(
+            """
+            CREATE TABLE a (id INT NOT NULL, x INT, y INT NOT NULL, z INT);
+            """
+        )
+        for sql in (
+            "SELECT SUM(x + y) FROM a WHERE x IS NOT NULL",
+            "SELECT SUM(x + z) FROM a WHERE x IS NOT NULL AND z IS NOT NULL",
+            "SELECT SUM(x + y + z) FROM a WHERE x IS NOT NULL AND z IS NOT NULL",
+        ):
+            with self.subTest(sql=sql):
+                findings = scan_sql_text(self.conn, sql, rules="rule14")
+                self.assertEqual(len(findings), 1)
+                self.assertTrue(findings[0].allowed)
+
+    def test_or_and_partial_where_not_null_filters_remain_blocked(self) -> None:
+        self.conn.executescript(
+            """
+            CREATE TABLE a (id INT NOT NULL, x INT, y INT NOT NULL, z INT);
+            """
+        )
+        for sql in (
+            "SELECT SUM(x + y) FROM a WHERE x IS NOT NULL OR y > 0",
+            "SELECT SUM(x + z) FROM a WHERE x IS NOT NULL",
+        ):
+            with self.subTest(sql=sql):
+                findings = scan_sql_text(self.conn, sql, rules="rule14")
+                self.assertEqual(len(findings), 1)
+                self.assertFalse(findings[0].allowed)
+                expected = "a.x is nullable" if "x + y" in sql else "a.z is nullable"
+                self.assertIn(expected, findings[0].reason)
+
+    def test_filter_on_one_self_join_alias_does_not_cover_other_alias(self) -> None:
+        sql = (
+            "SELECT SUM(m1.b + m2.b) FROM t m1 JOIN t m2 "
+            "ON m1.a = m2.a WHERE m1.b IS NOT NULL"
+        )
+        findings = scan_sql_text(self.conn, sql, rules="rule14")
+        self.assertEqual(len(findings), 1)
+        self.assertFalse(findings[0].allowed)
+        self.assertIn("m2.b is nullable", findings[0].reason)
+
+    def test_outer_scope_binding_is_not_covered_by_inner_where_filter(self) -> None:
+        sql = (
+            "SELECT (SELECT SUM(t.b + s.b) FROM s "
+            "WHERE t.b IS NOT NULL) FROM t"
+        )
+        findings = scan_sql_text(self.conn, sql, rules="rule14")
+        self.assertEqual(len(findings), 1)
+        self.assertFalse(findings[0].allowed)
+        self.assertIn("binds to an enclosing query", findings[0].reason)
+
+    def test_on_clause_not_null_filter_does_not_cover_term(self) -> None:
+        self.conn.executescript(
+            """
+            CREATE TABLE p (id INT NOT NULL, x INT);
+            """
+        )
+        sql = (
+            "SELECT SUM(t.a + p.x) FROM t LEFT JOIN p "
+            "ON t.a = p.id AND p.x IS NOT NULL"
+        )
+        findings = scan_sql_text(self.conn, sql, rules="rule14")
+        self.assertEqual(len(findings), 1)
+        self.assertFalse(findings[0].allowed)
+
     def test_window_sum_checks_inner_aggregate(self) -> None:
         for table, allowed in (("t", False), ("s", True)):
             with self.subTest(table=table):

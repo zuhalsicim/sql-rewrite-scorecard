@@ -9,13 +9,15 @@ import sqlite3
 from collections.abc import Iterator
 
 from sql_rewrite_scorecard.ast_visitors import parse_bare_column_ref
-from sql_rewrite_scorecard.models import JoinNode, QueryFinding, Token
+from sql_rewrite_scorecard.models import ColumnRef, JoinNode, QueryFinding, Token
 from sql_rewrite_scorecard.nullability import (
     inspect_column_nullability,
     is_nonnull_literal,
     is_shadowed_bool_column,
     resolve_binding_scope,
+    resolve_column_ref,
 )
+from sql_rewrite_scorecard.subquery_sites import is_ref_filtered_not_null, not_null_filtered_refs
 from sql_rewrite_scorecard.tokens import (
     find_matching_paren,
     format_tokens,
@@ -85,6 +87,7 @@ def _judge(
     node: JoinNode,
     tables: dict[str, str],
     columns: dict[str, dict[str, str]],
+    filtered_refs: tuple[ColumnRef, ...],
 ) -> tuple[list[str], str | None]:
     """Return a label for each term and the first reason to block, if any."""
     labels: list[str] = []
@@ -103,12 +106,18 @@ def _judge(
             why = None
             if info.error is not None:
                 why = info.error.removeprefix("Blocked: ").rstrip(".")
-            elif resolve_binding_scope(ref, node) is not node:
+            elif (bound_scope := resolve_binding_scope(ref, node)) is not node:
                 why = f"{label} binds to an enclosing query (splitting moves its aggregate to an outer query)"
-            elif not info.is_not_null:
-                why = f"{label} is nullable"
-            elif info.is_null_extended:
-                why = f"{label} can be null-extended by an outer join"
+            elif not info.is_not_null or info.is_null_extended:
+                resolved_col = resolve_column_ref(ref, bound_scope, tables, columns)
+                filtered_not_null = not isinstance(resolved_col, str) and is_ref_filtered_not_null(
+                    filtered_refs, resolved_col[1], resolved_col[0], resolved_col[2], len(bound_scope.sources)
+                )
+                if not filtered_not_null:
+                    if not info.is_not_null:
+                        why = f"{label} is nullable"
+                    else:
+                        why = f"{label} can be null-extended by an outer join"
         labels.append(label)
         problem = problem or why
     return labels, problem
@@ -143,6 +152,7 @@ def check_rule14_sum_of_addition(
 ) -> list[QueryFinding]:
     """Check Rule 14: SUM(a + b) / SUM(a - b) equivalence to SUM(a) +/- SUM(b)."""
     findings: list[QueryFinding] = []
+    filtered_refs = not_null_filtered_refs(branch_tokens)
     for arg_tokens in _iter_sum_arg_slices(branch_tokens):
         if is_word(arg_tokens, 0, "DISTINCT"):
             continue
@@ -153,7 +163,7 @@ def check_rule14_sum_of_addition(
         terms = [term for _, term in signed_terms]
         if len(terms) < 2 or all(is_nonnull_literal(term, node, tables, columns) for term in terms):
             continue
-        labels, problem = _judge(conn, terms, node, tables, columns)
+        labels, problem = _judge(conn, terms, node, tables, columns, filtered_refs)
         expr, split = _format_signed_terms(signs, labels)
         if problem is None:
             reason = f"Allowed: every term of SUM({expr}) is NOT NULL; it equals {split}."

@@ -41,6 +41,15 @@ class TestRule14Subtraction(unittest.TestCase):
         self.assertIn("t.b is nullable", blocked[0].reason)
         self.assertIn("SUM(t.a) - SUM(t.b)", blocked[0].reason)
 
+    def test_where_not_null_filter_allows_nullable_subtraction(self) -> None:
+        findings = scan_sql_text(
+            self.conn,
+            "SELECT SUM(a - b) FROM t WHERE b IS NOT NULL",
+            rules="rule14",
+        )
+        self.assertEqual(len(findings), 1)
+        self.assertTrue(findings[0].allowed)
+
     def test_not_null_subtraction_and_mixed_operations_allowed(self) -> None:
         self.conn.execute("INSERT INTO t (a, b, c, d) VALUES (10, 1, 2, 3), (5, NULL, 4, 6)")
         self.assertEqual(self.conn.execute("SELECT SUM(a - c + d) FROM t").fetchall(), [(18,)])
