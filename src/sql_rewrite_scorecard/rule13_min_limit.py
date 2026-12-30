@@ -18,6 +18,8 @@ from sql_rewrite_scorecard.nullability import (
 )
 from sql_rewrite_scorecard.subquery_sites import is_ref_filtered_not_null, not_null_filtered_refs
 from sql_rewrite_scorecard.tokens import (
+    CLAUSE_STOP_KEYWORDS,
+    NON_ALIAS_KEYWORDS,
     extract_clause_slices,
     format_tokens,
     is_null_literal,
@@ -97,6 +99,89 @@ def _parse_first_order_item(branch_tokens: list[Token]) -> tuple[list[Token], bo
         item = item[:-1]
     return unwrap_parens(item), is_asc, has_nulls_last
 
+def _resolve_order_alias(branch_tokens: list[Token], order_tokens: list[Token],) -> tuple[list[Token], bool]:
+    """Resolve an unqualified ORDER BY alias, blocking uncertain bindings."""
+    if len(order_tokens) != 1 or order_tokens[0][0] not in ("WORD", "IDENT"):
+        return order_tokens, False
+
+    if not is_word(branch_tokens, 0, "SELECT"):
+        return order_tokens, False
+
+    name = order_tokens[0][1].lower()
+    start = 1
+
+    if is_word(branch_tokens, start, "DISTINCT", "ALL"):
+        start += 1
+
+    end = start
+    depth = 0
+
+    while end < len(branch_tokens):
+        if is_punct(branch_tokens, end, "("):
+            depth += 1
+        elif is_punct(branch_tokens, end, ")"):
+            depth -= 1
+        elif depth == 0 and (
+            is_word(branch_tokens, end, "FROM", *CLAUSE_STOP_KEYWORDS)
+            or is_punct(branch_tokens, end, ";")
+        ):
+            break
+        end += 1
+
+    matches: list[list[Token]] = []
+    alias_found = False
+    has_wildcard = False
+
+    for item in split_top_level_commas(branch_tokens[start:end]):
+        if item[-1] == ("OTHER", "*"):
+            has_wildcard = True
+
+        alias = None
+        target = item
+        kind, value = item[-1]
+
+        if kind == "STR":
+            value = value[1:-1].replace("''", "'")
+
+        if len(item) >= 3 and is_word(item, len(item) - 2, "AS"):
+            if kind in ("WORD", "IDENT", "STR"):
+                alias = value
+                target = item[:-2]
+
+        elif (
+            len(item) >= 2
+            and kind in ("WORD", "IDENT", "STR")
+            and parse_bare_column_ref(item) is None
+            and not is_punct(item, len(item) - 2, ".")
+            and (kind != "WORD" or value.upper() not in NON_ALIAS_KEYWORDS)
+            and (
+                item[-2][0] in ("WORD", "IDENT", "STR", "NUM")
+                or item[-2] == ("PUNCT", ")")
+            )
+        ):
+            alias = value
+            target = item[:-1]
+
+        if alias is not None:
+            if alias.lower() == name:
+                alias_found = True
+                matches.append(target)
+        else:
+            ref = parse_bare_column_ref(item)
+            if ref is not None and ref[1].lower() == name:
+                matches.append(item)
+
+    if not alias_found:
+        return order_tokens, False
+
+    if (
+        has_wildcard
+        or len(matches) != 1
+        or parse_bare_column_ref(matches[0]) is None
+    ):
+        return order_tokens, True
+
+    return unwrap_parens(matches[0]), False
 
 def _rule13_finding(
     source: str, stmt_index: int, line: int, stmt_sql: str, label: str, allowed: bool, reason: str, theorem: str
@@ -127,7 +212,29 @@ def check_rule13_min_limit(
     if parsed is None:
         return []
     expr_tokens, is_asc, has_nulls_last = parsed
-    if not is_asc or not expr_tokens or is_nonnull_literal(expr_tokens, node, tables, columns):
+
+    if not is_asc or not expr_tokens:
+        return []
+
+    expr_tokens, unresolved_alias = _resolve_order_alias(
+        branch_tokens, expr_tokens
+    )
+
+    if unresolved_alias:
+        label = format_tokens(expr_tokens)
+        return _rule13_finding(
+            source,
+            stmt_index,
+            line,
+            stmt_sql,
+            label,
+            False,
+            f"Blocked: ORDER BY alias {label} cannot be resolved "
+            "to an unambiguous column.",
+            "rule13_unsound_nullable",
+        )
+
+    if is_nonnull_literal(expr_tokens, node, tables, columns):
         return []
 
     if is_null_literal(expr_tokens):

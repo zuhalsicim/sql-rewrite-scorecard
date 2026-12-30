@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 import unittest
+from contextlib import closing
 
 from schema_gate import scan_sql_text
 
@@ -164,6 +166,172 @@ class TestRule13MinLimit(unittest.TestCase):
                 self.assertEqual(findings[0].rule, "rule13", sql)
         finally:
             conn.close()
+
+    def test_order_by_output_alias_resolution(self) -> None:
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute(
+                "CREATE TABLE t (x INT NOT NULL, y INT)"
+            )
+
+            cases = (
+                ("SELECT y AS x FROM t ORDER BY x ASC LIMIT 1",
+                False, "t.y"),
+
+                ("SELECT y x FROM t ORDER BY x ASC LIMIT 1",
+                False, "t.y"),
+
+                ('SELECT y AS "X" FROM t ORDER BY x ASC LIMIT 1',
+                False, "t.y"),
+
+                ("SELECT x AS y FROM t ORDER BY y ASC LIMIT 1",
+                True, "t.x"),
+
+                ("SELECT x AS value FROM t ORDER BY value ASC LIMIT 1",
+                True, "t.x"),
+
+                ("SELECT x AS y FROM t ORDER BY t.x ASC LIMIT 1",
+                True, "t.x"),
+
+                ("SELECT y AS x FROM t ORDER BY x ASC NULLS LAST LIMIT 1",
+                True, "t.y"),
+
+                ("SELECT y AS x FROM t WHERE x IS NOT NULL "
+                "ORDER BY x ASC LIMIT 1",
+                False, "t.y"),
+
+                ("SELECT y AS x FROM t WHERE y IS NOT NULL "
+                "ORDER BY x ASC LIMIT 1",
+                True, "t.y"),
+                (
+                    "SELECT y AS x FROM t ORDER BY x ASC FETCH FIRST 1 ROW ONLY",
+                    False, "t.y",
+                ),
+                (
+                    "SELECT x AS y FROM t ORDER BY y ASC FETCH NEXT 1 ROW ONLY",
+                    True, "t.x",
+                ),
+                (
+                    "SELECT y AS x FROM t ORDER BY x ASC "
+                    "NULLS LAST OFFSET 0 ROWS FETCH FIRST 1 ROW ONLY",
+                    True, "t.y",
+                ),
+            )
+
+            for query, allowed, column in cases:
+                with self.subTest(query=query):
+                    findings = scan_sql_text(
+                        conn, query, rules="rule13"
+                    )
+
+                    self.assertEqual(len(findings), 1)
+                    self.assertEqual(findings[0].rule, "rule13")
+                    self.assertEqual(findings[0].allowed, allowed)
+                    self.assertEqual(findings[0].outer_column, column)
+
+    def test_order_by_alias_sqlite_oracle(self) -> None:
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.executescript("""
+                CREATE TABLE t (x INT NOT NULL, y INT);
+                INSERT INTO t VALUES (1, NULL), (2, 7);
+            """)
+
+            cases = (
+                (
+                    "SELECT y AS x FROM t ORDER BY x ASC LIMIT 1",
+                    "SELECT MIN(y) AS x FROM t",
+                    [(None,)],
+                    [(7,)],
+                ),
+                (
+                    "SELECT x AS y FROM t ORDER BY y ASC LIMIT 1",
+                    "SELECT MIN(x) AS y FROM t",
+                    [(1,)],
+                    [(1,)],
+                ),
+                (
+                    "SELECT y AS x FROM t "
+                    "ORDER BY x ASC NULLS LAST LIMIT 1",
+                    "SELECT MIN(y) AS x FROM t",
+                    [(7,)],
+                    [(7,)],
+                ),
+                (
+                    "SELECT y AS x FROM t WHERE x IS NOT NULL "
+                    "ORDER BY x ASC LIMIT 1",
+                    "SELECT MIN(y) AS x FROM t WHERE x IS NOT NULL",
+                    [(None,)],
+                    [(7,)],
+                ),
+                (
+                    "SELECT y AS x FROM t WHERE y IS NOT NULL "
+                    "ORDER BY x ASC LIMIT 1",
+                    "SELECT MIN(y) AS x FROM t WHERE y IS NOT NULL",
+                    [(7,)],
+                    [(7,)],
+                ),
+            )
+
+            for original, rewrite, expected_original, expected_rewrite in cases:
+                with self.subTest(query=original):
+                    self.assertEqual(
+                        conn.execute(original).fetchall(),
+                        expected_original,
+                    )
+                    self.assertEqual(
+                        conn.execute(rewrite).fetchall(),
+                        expected_rewrite,
+                    )
+
+    def test_order_by_alias_edge_cases(self) -> None:
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE t (x INT NOT NULL, y INT)")
+
+            cases = (
+                ("SELECT NULLIF(x, 1) AS x FROM t ORDER BY x ASC LIMIT 1",
+                False),
+
+                ("SELECT y + 0 x FROM t ORDER BY x ASC LIMIT 1",
+                False),
+
+                ("SELECT x AS y, y FROM t ORDER BY y ASC LIMIT 1",
+                False),
+
+                ("SELECT *, x AS y FROM t ORDER BY y ASC LIMIT 1",
+                False),
+
+                ("SELECT t.y AS x FROM t ORDER BY x ASC LIMIT 1",
+                False),
+
+                ("SELECT DISTINCT x AS value FROM t ORDER BY value ASC LIMIT 1",
+                True),
+
+                ("SELECT y AS 'x' FROM t ORDER BY x ASC LIMIT 1",
+                False),
+
+                ("SELECT y AS [x] FROM t ORDER BY x ASC LIMIT 1",
+                False),
+
+                ("SELECT x AS y FROM t ORDER BY t.y ASC LIMIT 1",
+                False),
+            )
+
+            for query, allowed in cases:
+                with self.subTest(query=query):
+                    findings = scan_sql_text(
+                        conn, query, rules="rule13"
+                    )
+                    self.assertEqual(len(findings), 1)
+                    self.assertEqual(findings[0].allowed, allowed)
+
+            for query in (
+                "SELECT y AS x FROM t ORDER BY x DESC LIMIT 1",
+                "SELECT y AS x FROM t ORDER BY x ASC LIMIT 2",
+            ):
+                with self.subTest(query=query):
+                    self.assertEqual(
+                        scan_sql_text(conn, query, rules="rule13"),
+                        [],
+                    )
 
 if __name__ == "__main__":
     unittest.main()
