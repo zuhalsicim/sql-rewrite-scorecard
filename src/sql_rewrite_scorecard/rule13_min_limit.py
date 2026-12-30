@@ -22,6 +22,7 @@ from sql_rewrite_scorecard.tokens import (
     NON_ALIAS_KEYWORDS,
     extract_clause_slices,
     format_tokens,
+    is_from_clause,
     is_null_literal,
     is_punct,
     is_word,
@@ -122,7 +123,8 @@ def _resolve_order_alias(branch_tokens: list[Token], order_tokens: list[Token],)
         elif is_punct(branch_tokens, end, ")"):
             depth -= 1
         elif depth == 0 and (
-            is_word(branch_tokens, end, "FROM", *CLAUSE_STOP_KEYWORDS)
+            is_from_clause(branch_tokens, end)
+            or is_word(branch_tokens, end, *CLAUSE_STOP_KEYWORDS)
             or is_punct(branch_tokens, end, ";")
         ):
             break

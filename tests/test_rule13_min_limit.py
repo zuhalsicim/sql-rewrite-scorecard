@@ -345,5 +345,41 @@ class TestRule13MinLimit(unittest.TestCase):
             (order_tokens, False),
         )
 
+    def test_order_alias_after_is_distinct_from(self) -> None:
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE t (id INT NOT NULL, a INT, b INT, y INT)")
+            cases = (
+                (
+                    "SELECT CASE WHEN a IS DISTINCT FROM b THEN 1 ELSE 0 END AS flag, "
+                    "id AS score FROM t ORDER BY score ASC LIMIT 1",
+                    True,
+                    "t.id",
+                    "rule13_sound_not_null",
+                ),
+                (
+                    "SELECT CASE WHEN a IS NOT DISTINCT FROM b THEN 1 ELSE 0 END AS flag, "
+                    "y AS score FROM t ORDER BY score ASC LIMIT 1",
+                    False,
+                    "t.y",
+                    None,
+                ),
+                (
+                    'SELECT id AS "distinct" FROM t ORDER BY "distinct" ASC LIMIT 1',
+                    True,
+                    "t.id",
+                    "rule13_sound_not_null",
+                ),
+            )
+            for query, allowed, column, expected_reason in cases:
+                with self.subTest(query=query):
+                    findings = scan_sql_text(conn, query, rules="rule13")
+                    self.assertEqual(len(findings), 1)
+                    self.assertEqual(findings[0].allowed, allowed)
+                    self.assertEqual(findings[0].outer_column, column)
+                    if expected_reason is not None:
+                        self.assertIn("Allowed:", findings[0].reason)
+                    else:
+                        self.assertNotIn("missing column", findings[0].reason)
+
 if __name__ == "__main__":
     unittest.main()
