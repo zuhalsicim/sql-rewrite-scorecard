@@ -238,3 +238,84 @@ def test_generated_always_stored_preserves_not_null() -> None:
         assert cols["nickname"] is False
     finally:
         conn.close()
+
+
+class DomainNullabilityTests(unittest.TestCase):
+    """A domain that forbids NULL makes its columns NOT NULL, as PostgreSQL does."""
+
+    def _nullability(self, sql: str, table: str = "t") -> dict[str, bool]:
+        conn = sqlite3.connect(":memory:")
+        try:
+            load_postgres_schema(conn, sql)
+            rows = conn.execute('SELECT name, "notnull" FROM pragma_table_info(?)', (table,)).fetchall()
+            return {str(name): bool(notnull) for name, notnull in rows}
+        finally:
+            conn.close()
+
+    def test_a_not_null_domain_makes_its_columns_not_null(self) -> None:
+        sql = """
+        CREATE DOMAIN posint AS INT NOT NULL CHECK (VALUE > 0);
+        CREATE TABLE t (id INT PRIMARY KEY, x posint, y INT);
+        """
+        self.assertEqual(self._nullability(sql), {"id": True, "x": True, "y": False})
+
+    def test_a_domain_without_not_null_leaves_its_columns_nullable(self) -> None:
+        sql = """
+        CREATE DOMAIN maybe_int AS INT;
+        CREATE TABLE t (a maybe_int);
+        """
+        self.assertEqual(self._nullability(sql), {"a": False})
+
+    def test_a_check_that_forbids_null_on_value_counts(self) -> None:
+        forbidden = """
+        CREATE DOMAIN d AS INT CHECK (VALUE IS NOT NULL);
+        CREATE TABLE t (a d);
+        """
+        unrelated = """
+        CREATE DOMAIN d AS INT CHECK (VALUE > 0);
+        CREATE TABLE t (a d);
+        """
+        self.assertEqual(self._nullability(forbidden), {"a": True})
+        self.assertEqual(self._nullability(unrelated), {"a": False})
+
+    def test_schema_qualified_and_quoted_domain_names(self) -> None:
+        sql = """
+        CREATE DOMAIN public.posint AS INT NOT NULL;
+        CREATE DOMAIN "PosInt" AS INT NOT NULL;
+        CREATE TABLE t (a public.posint, b posint, c "PosInt");
+        """
+        self.assertEqual(self._nullability(sql), {"a": True, "b": True, "c": True})
+
+    def test_alter_domain_set_not_null_before_and_after_create_table(self) -> None:
+        before = """
+        CREATE DOMAIN d AS INT;
+        ALTER DOMAIN d SET NOT NULL;
+        CREATE TABLE t (a d);
+        """
+        after = """
+        CREATE DOMAIN d AS INT;
+        CREATE TABLE t (a d);
+        ALTER DOMAIN d SET NOT NULL;
+        """
+        added = """
+        CREATE DOMAIN d AS INT;
+        ALTER DOMAIN d ADD CONSTRAINT d_not_null NOT NULL;
+        CREATE TABLE t (a d);
+        """
+        self.assertEqual(self._nullability(before), {"a": True})
+        self.assertEqual(self._nullability(after), {"a": True})
+        self.assertEqual(self._nullability(added), {"a": True})
+
+    def test_alter_domain_drop_not_null_takes_back_only_the_domain(self) -> None:
+        domain_only = """
+        CREATE DOMAIN d AS INT NOT NULL;
+        CREATE TABLE t (a d);
+        ALTER DOMAIN d DROP NOT NULL;
+        """
+        own = """
+        CREATE DOMAIN d AS INT NOT NULL;
+        CREATE TABLE t (a d NOT NULL);
+        ALTER DOMAIN d DROP NOT NULL;
+        """
+        self.assertEqual(self._nullability(domain_only), {"a": False})
+        self.assertEqual(self._nullability(own), {"a": True})
