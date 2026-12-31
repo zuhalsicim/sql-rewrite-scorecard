@@ -50,6 +50,28 @@ class TestRule04Between(unittest.TestCase):
         self.assertTrue(findings[0].allowed)
         self.assertEqual(findings[0].rule, "rule04")
     
+    def test_null_bounds_block_rewrite_even_for_not_null_column(self) -> None:
+        self.conn.executemany("INSERT INTO r (y) VALUES (?)", [(5,), (15,)])
+        for bounds, expected in (("NULL AND 10", [(15,)]), ("10 AND NULL", [(5,)]), ("NULL AND NULL", [])):
+            with self.subTest(bounds=bounds):
+                where = f"y BETWEEN {bounds} OR y NOT BETWEEN {bounds}"
+                rows = self.conn.execute(f"SELECT y FROM r WHERE {where} ORDER BY y").fetchall()
+                self.assertEqual(rows, expected)
+                findings = self._scan(where, table="r", cols="y")
+                self.assertEqual(len(findings), 1)
+                self.assertEqual(findings[0].rule, "rule04")
+                self.assertFalse(findings[0].allowed)
+                self.assertIn("NULL bound", findings[0].reason)
+                self.assertIn("UNKNOWN", findings[0].reason)
+
+    def test_quoted_null_is_an_ordinary_literal(self) -> None:
+        findings = self._scan("y BETWEEN 'NULL' AND 'Z' OR y NOT BETWEEN 'NULL' AND 'Z'", table="r", cols="y")
+        self.assertEqual(len(findings), 1)
+        self.assertTrue(findings[0].allowed)
+
+    def test_mismatched_null_bounds_do_not_pair(self) -> None:
+        self.assertEqual(self._scan("x BETWEEN NULL AND 10 OR x NOT BETWEEN 10 AND NULL"), [])
+
     def test_left_join_null_extended_column_is_flagged(self) -> None:
         findings = scan_sql_text(
             self.conn,

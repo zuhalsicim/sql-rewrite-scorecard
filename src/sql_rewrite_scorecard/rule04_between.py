@@ -40,9 +40,11 @@ def _parse_between(tokens, conn, node, tables, columns):
     col = classify_operand(lhs, conn, node, tables, columns)
     low = classify_operand(bounds[0], conn, node, tables, columns)
     high = classify_operand(bounds[1], conn, node, tables, columns)
-    if col[0] not in ("COL", "UNRESOLVED_COL") or low[0] != "LIT" or high[0] != "LIT":
+    if col[0] not in ("COL", "UNRESOLVED_COL"):
         return None
-    return negated, (col[0], col[1]), (low[1], high[1]), col
+    if any(bound[0] not in ("LIT", "NULL") for bound in (low, high)):
+        return None
+    return negated, (col[0], col[1]), (low[:2], high[:2]), col
 
 
 def check_rule04_between(conn, or_parts, node, tables, columns, *, source, stmt_index, line, stmt_sql):
@@ -61,7 +63,7 @@ def check_rule04_between(conn, or_parts, node, tables, columns, *, source, stmt_
 
             info = pos[3][2]
             label = info.label if info is not None else pos[3][1]
-            low, high = pos[2]
+            (low_kind, low), (high_kind, high) = pos[2]
             desc = f"{label} BETWEEN {low} AND {high} OR {label} NOT BETWEEN {low} AND {high}"
 
             reasons = []
@@ -74,7 +76,10 @@ def check_rule04_between(conn, or_parts, node, tables, columns, *, source, stmt_
             elif info.is_null_extended:
                 reasons.append(f"{label} can be null-extended by an outer join")
 
-            if reasons:
+            null_bound = "NULL" in (low_kind, high_kind)
+            if null_bound:
+                reason = f"Blocked: a NULL bound can make {desc} evaluate to UNKNOWN even when {label} is NOT NULL."
+            elif reasons:
                 reason = f"Blocked: {'; '.join(reasons)}; {desc} evaluates to UNKNOWN when the column is NULL."
             else:
                 reason = f"Allowed: {desc} is a tautology because the column is NOT NULL and not null-extended."
@@ -85,7 +90,7 @@ def check_rule04_between(conn, or_parts, node, tables, columns, *, source, stmt_
                     line=line,
                     outer_column=label,
                     inner_column="BETWEEN range",
-                    allowed=not reasons,
+                    allowed=not null_bound and not reasons,
                     reason=reason,
                     query=stmt_sql,
                     rule="rule04",
