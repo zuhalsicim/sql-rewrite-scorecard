@@ -69,6 +69,11 @@ class TestRule04Between(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertTrue(findings[0].allowed)
 
+    def test_column_bounds_are_not_treated_as_literals(self) -> None:
+        for bounds in ("c AND 10", "1 AND c"):
+            with self.subTest(bounds=bounds):
+                self.assertEqual(self._scan(f"x BETWEEN {bounds} OR x NOT BETWEEN {bounds}"), [])
+
     def test_mismatched_null_bounds_do_not_pair(self) -> None:
         self.assertEqual(self._scan("x BETWEEN NULL AND 10 OR x NOT BETWEEN 10 AND NULL"), [])
 
