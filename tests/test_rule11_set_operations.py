@@ -116,6 +116,23 @@ class TestRule11SetOperations(unittest.TestCase):
             "SELECT x FROM r WHERE x IS NOT NULL OR k > 1 EXCEPT SELECT k FROM s", "r.x is nullable"
         )
 
+    def test_or_after_a_column_named_window_is_blocked(self) -> None:
+        conn = load_db(
+            [
+                'CREATE TABLE t (x INT, y INT NOT NULL, "window" INT);',
+                "INSERT INTO t VALUES (NULL, 11, 1), (3, 2, 1);",
+            ]
+        )
+        self.addCleanup(conn.close)
+        branch = "SELECT x FROM t WHERE x IS NOT NULL AND window = 1 OR y = 11"
+        derived = f"SELECT DISTINCT x FROM ({branch}) AS a WHERE {{}} (SELECT 1 FROM ({branch}) AS b WHERE b.x = a.x)"
+        for operator, rewrite in (("EXCEPT", "NOT EXISTS"), ("INTERSECT", "EXISTS")):
+            with self.subTest(operator=operator):
+                sql = f"{branch} {operator} {branch}"
+                self.assertNotEqual(fetch_rows(conn, sql), fetch_rows(conn, derived.format(rewrite)))
+                findings = scan_sql_text(conn, sql, rules="rule11")
+                self.assertEqual([finding.allowed for finding in findings], [False])
+
     def test_columns_are_compared_by_position(self) -> None:
         finding = self.assert_allowed("SELECT k, 1 FROM r EXCEPT SELECT k, k FROM s")
         self.assertEqual((finding.outer_column, finding.inner_column), ("r.k, 1", "s.k, s.k"))
