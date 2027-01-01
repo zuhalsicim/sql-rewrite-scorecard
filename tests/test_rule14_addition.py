@@ -66,6 +66,33 @@ class TestRule14Addition(unittest.TestCase):
                 expected = "a.x is nullable" if "x + y" in sql else "a.z is nullable"
                 self.assertIn(expected, findings[0].reason)
 
+    def test_or_after_unquoted_window_filter_is_not_treated_as_conjunctive(self) -> None:
+        self.conn.executescript(
+            '''
+            CREATE TABLE window_case (x INT, y INT NOT NULL, "window" INT);
+            INSERT INTO window_case VALUES (NULL, 11, 1), (3, 2, 1);
+            '''
+        )
+        sql = (
+            "SELECT SUM(x+y), SUM(x)+SUM(y) FROM window_case "
+            "WHERE x IS NOT NULL AND window = 1 OR y = 11"
+        )
+        self.assertEqual(
+            self.conn.execute(sql).fetchone(),
+            (5, 16),
+        )
+        findings = scan_sql_text(self.conn, sql, rules="rule14")
+        self.assertEqual(len(findings), 1)
+        self.assertFalse(findings[0].allowed)
+
+        allowed = scan_sql_text(
+            self.conn,
+            "SELECT SUM(x+y) FROM window_case WHERE x IS NOT NULL AND y > 0",
+            rules="rule14",
+        )
+        self.assertEqual(len(allowed), 1)
+        self.assertTrue(allowed[0].allowed)
+
     def test_filter_on_one_self_join_alias_does_not_cover_other_alias(self) -> None:
         sql = (
             "SELECT SUM(m1.b + m2.b) FROM t m1 JOIN t m2 "
