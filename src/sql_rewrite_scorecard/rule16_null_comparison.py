@@ -73,7 +73,9 @@ def extract_simple_case_null_comparisons(tokens: list[Token]) -> list[list[Token
                 operand = tokens[pos + 1 : operand_end]
                 condition = tokens[cursor + 1 : inner]
                 if then_found and operand and is_null_literal(condition):
-                    comparisons.append(operand + [("OP", "="), ("WORD", "NULL")])
+                    comparisons.append(
+                        [("PUNCT", "("), *operand, ("PUNCT", ")"), ("OP", "="), ("WORD", "NULL")]
+                    )
             cursor += 1
         pos += 1
     return comparisons

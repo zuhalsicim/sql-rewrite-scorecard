@@ -135,6 +135,19 @@ class TestRule16NullComparison(unittest.TestCase):
         self.assertFalse(findings[0].allowed)
         self.assertEqual(findings[0].outer_column, "m.note")
 
+    def test_simple_case_with_compound_operand_blocked_once(self) -> None:
+        for operand in ("m.x = 1", "m.x AND m.note"):
+            with self.subTest(operand=operand):
+                findings = scan_sql_text(
+                    self.conn,
+                    f"SELECT CASE {operand} WHEN NULL THEN 1 ELSE 0 END FROM m",
+                    rules="rule16",
+                )
+                self.assertEqual(len(findings), 1)
+                self.assertFalse(findings[0].allowed)
+                self.assertEqual(findings[0].outer_column, operand)
+                self.assertEqual(findings[0].inner_column, "NULL")
+
     def test_simple_case_when_null_in_subquery_reported_once(self) -> None:
         db = load_db(["CREATE TABLE t (y INT);"])
         try:
