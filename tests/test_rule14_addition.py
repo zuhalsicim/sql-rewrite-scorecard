@@ -103,6 +103,32 @@ class TestRule14Addition(unittest.TestCase):
         self.assertFalse(findings[0].allowed)
         self.assertIn("m2.b is nullable", findings[0].reason)
 
+    def test_kelvin_sign_self_join_alias_is_distinct_for_both_signs(self) -> None:
+        kelvin = "\u212a"
+        self.conn.executescript(
+            "CREATE TABLE a (x INT, y INT NOT NULL);"
+            "INSERT INTO a VALUES (NULL, 11), (3, 2);"
+        )
+        for operator, kelvin_expected, k_expected in (("+", (5, 16), (10, 10)), ("-", (1, -10), (2, 2))):
+            with self.subTest(operator=operator):
+                base = (
+                    f"SELECT SUM(k.x {operator} k.y), SUM(k.x) {operator} SUM(k.y) "
+                    f'FROM a AS k CROSS JOIN a AS "{kelvin}" '
+                )
+                with self.subTest(filter_alias=kelvin):
+                    sql = base + f'WHERE "{kelvin}".x IS NOT NULL'
+                    self.assertEqual(self.conn.execute(sql).fetchone(), kelvin_expected)
+                    findings = scan_sql_text(self.conn, sql, rules="rule14")
+                    self.assertEqual(len(findings), 1)
+                    self.assertFalse(findings[0].allowed)
+
+                with self.subTest(filter_alias="k"):
+                    sql = base + "WHERE k.x IS NOT NULL"
+                    self.assertEqual(self.conn.execute(sql).fetchone(), k_expected)
+                    findings = scan_sql_text(self.conn, sql, rules="rule14")
+                    self.assertEqual(len(findings), 1)
+                    self.assertTrue(findings[0].allowed)
+
     def test_outer_scope_binding_is_not_covered_by_inner_where_filter(self) -> None:
         sql = (
             "SELECT (SELECT SUM(t.b + s.b) FROM s "
