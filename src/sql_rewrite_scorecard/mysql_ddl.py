@@ -341,8 +341,18 @@ class MySQLSchema:
                 del self.tables[table.schema, table.name]
 
 
+def _register_collation(conn: sqlite3.Connection, name: str) -> None:
+    conn.create_collation(name, lambda a, b: (a > b) - (a < b))
+
+
+def is_mysql_schema(conn: sqlite3.Connection) -> bool:
+    """Return True if load_mysql_schema filled this connection. It always registers the default collation."""
+    return any(row[1] == MYSQL_DEFAULT_COLLATION for row in conn.execute("PRAGMA collation_list"))
+
+
 def load_mysql_schema(conn: sqlite3.Connection, sql: str) -> None:
     """Create safe in-memory SQLite metadata from MySQL or MariaDB DDL."""
+    _register_collation(conn, MYSQL_DEFAULT_COLLATION)
     schema = MySQLSchema()
     schema.read(sql)
     bare_names = [table.name.lower() for table in schema.tables.values()]
@@ -357,7 +367,7 @@ def load_mysql_schema(conn: sqlite3.Connection, sql: str) -> None:
         for column in columns:
             collate = column.collation
             if collate is not None:
-                conn.create_collation(collate, lambda a, b: (a > b) - (a < b))
+                _register_collation(conn, collate)
             declared = f" {_quote(column.type_name[1])}" if column.type_name else ""
             pieces.append(_quote(column.name) + declared + (f" COLLATE {_quote(collate)}" if collate else "")
                           + (" NOT NULL" if column.not_null else ""))

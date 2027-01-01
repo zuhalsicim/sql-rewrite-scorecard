@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from sql_rewrite_scorecard.ast_visitors import analyze_query_tokens
 from sql_rewrite_scorecard.compound import split_compound
 from sql_rewrite_scorecard.models import COALESCE, CONSTANT, COUNT_STAR, JoinNode, QueryFinding, Token
+from sql_rewrite_scorecard.mysql_ddl import is_mysql_schema
 from sql_rewrite_scorecard.nullability import column_collation, inspect_column_nullability, resolve_binding_scope
 from sql_rewrite_scorecard.subquery_sites import (
     extract_select_target,
@@ -146,7 +147,7 @@ def _read_columns(
         if target == COALESCE:
             start = next(pos for pos in range(len(item)) if is_word(item, pos, "COALESCE")) + 1
             args = split_top_level_commas(item[start + 1 : find_matching_paren(item, start)])
-            kinds = {read(arg).kind for arg in args}
+            kinds = {read(arg).kind for arg in args if format_tokens(unwrap_parens(arg)).upper() != "NULL"}
             return kinds.pop() if len(kinds) == 1 else None
         if target == CONSTANT and next(kind for kind, _ in item if kind in ("NUM", "STR")) == "STR":
             return "text"
@@ -209,8 +210,13 @@ def _judge(
         if len(collations) > 1 or None in collations:
             return f"{labels} do not share a collation", ""
         # = converts a value to the type of the column on the other side, a set operator does not.
-        if any(column.base and column.kind for column in pairs) and len({column.kind for column in pairs}) > 1:
-            return f"{labels} have different types, which = converts and {operator} does not", ""
+        # MySQL also converts if neither side is a column: 1 = '01' is true there.
+        kinds = {column.kind for column in pairs}
+        if is_mysql_schema(conn) or any(column.base and column.kind for column in pairs):
+            if len(kinds) > 1:
+                return f"{labels} have different types, which = converts and {operator} does not", ""
+            if None in kinds:
+                return f"{labels} may have different types, which = converts and {operator} does not", ""
     return None, f"{theorem}_sound_not_null" if theorem else ""
 
 

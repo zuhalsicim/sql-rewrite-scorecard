@@ -271,6 +271,46 @@ class TestRule11SetOperations(unittest.TestCase):
                 finding = scan_sql_text(conn, f"SELECT {left} FROM p EXCEPT SELECT {right} FROM p", rules="rule11")[0]
                 self.assertEqual(finding.allowed, allowed, finding.reason)
 
+    def test_mysql_values_that_are_not_columns_are_compared(self) -> None:
+        # With =, MySQL reads 1 and '01' as the same number. EXCEPT and INTERSECT see two different strings.
+        with tempfile.TemporaryDirectory() as folder:
+            schema = Path(folder) / "schema.sql"
+            schema.write_text(
+                "CREATE TABLE p (n int NOT NULL, m bigint NOT NULL, s varchar(8) NOT NULL, c char(3) NOT NULL)"
+                " COLLATE=utf8mb4_bin;",
+                encoding="utf-8",
+            )
+            conn = load_schema_connection(schema, "mysql")
+        self.addCleanup(conn.close)
+        for left, right, allowed in (
+            ("1", "'01'", False),
+            ("COALESCE(NULL, 1)", "COALESCE(NULL, '01')", False),
+            ("COALESCE(NULL, 1)", "'01'", False),
+            ("COUNT(*)", "'01'", False),
+            ("COALESCE(n, 0)", "COALESCE(s, '')", False),
+            ("COALESCE(1, '01')", "1", False),
+            # The type of these is not known.
+            ("COALESCE(1, '01')", "COALESCE('01', 1)", False),
+            ("COALESCE(LOWER(s), 'x')", "COALESCE(n + 1, 0)", False),
+            ("1", "2", True),
+            ("'a'", "'b'", True),
+            ("COALESCE(NULL, 1)", "COALESCE((NULL), 2)", True),
+            ("COALESCE(NULL, 'a')", "COALESCE(NULL, 'b')", True),
+            ("COALESCE(n, 0)", "COALESCE(m, 0)", True),
+            ("COALESCE(s, '')", "COALESCE(c, '')", True),
+            ("n", "COALESCE(NULL, 1)", True),
+        ):
+            for operator in ("EXCEPT", "INTERSECT"):
+                for first, second in ((left, right), (right, left)):
+                    with self.subTest(operator=operator, first=first, second=second):
+                        sql = f"SELECT {first} FROM p {operator} SELECT {second} FROM p"
+                        finding = scan_sql_text(conn, sql, rules="rule11")[0]
+                        self.assertEqual(finding.allowed, allowed, finding.reason)
+                        if not allowed:
+                            self.assertIn("different types", finding.reason)
+        for operator in ("EXCEPT", "INTERSECT"):
+            self.assertFalse(scan_sql_text(conn, f"SELECT 1 {operator} SELECT '01'", rules="rule11")[0].allowed)
+
     def test_chain_mixing_intersect_with_another_operator_is_blocked(self) -> None:
         # SQLite runs this from left to right; PostgreSQL and DuckDB run INTERSECT first and return 1 and 2.
         chain = "SELECT 1 UNION SELECT 2"
