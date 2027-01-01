@@ -1,0 +1,34 @@
+# Copyright 2026 Zuhal Karadavut
+# SPDX-License-Identifier: Apache-2.0
+
+"""Rule 12: AVG over a column filtered with IS NOT NULL."""
+
+from __future__ import annotations
+
+import unittest
+
+from schema_gate import scan_sql_text
+
+from tests._helpers import multi_rule_schema_conn
+
+
+class TestRule12NotNullFilter(unittest.TestCase):
+    def test_rule12_avg_is_not_null_filter(self) -> None:
+        conn = multi_rule_schema_conn()
+        try:
+            for sql, expected in (
+                ("SELECT AVG(m.note) FROM m WHERE m.note IS NOT NULL", True),
+                ("SELECT AVG(m.x) FROM s LEFT JOIN m ON s.id = m.id WHERE m.x IS NOT NULL", True),
+                ("SELECT AVG(m.note) FROM m WHERE m.note IS NOT NULL OR m.id = 1", False),
+                ("SELECT (SELECT AVG(s.id) FROM m WHERE s.id IS NOT NULL) FROM s", False),
+            ):
+                with self.subTest(sql=sql):
+                    found = scan_sql_text(conn, sql, rules="rule12")
+                    self.assertEqual(len(found), 1)
+                    self.assertEqual(found[0].allowed, expected)
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -401,6 +401,7 @@ def check_rule12_avg(
 ) -> list[QueryFinding]:
     """Check Rule 12: AVG(col) equivalence to SUM(col) / COUNT(*) on nullable or outer-joined columns."""
     findings: list[QueryFinding] = []
+    filtered_refs = not_null_filtered_refs(branch_tokens)
     idx = 0
     end = len(branch_tokens)
     while idx < end:
@@ -465,13 +466,24 @@ def check_rule12_avg(
                 )
                 continue
             info = inspect_column_nullability(conn, col_ref, node, tables, columns)
+            bound_scope = resolve_binding_scope(col_ref, node)
+            resolved_col = resolve_column_ref(col_ref, bound_scope, tables, columns)
+            filtered_not_null = not isinstance(resolved_col, str) and is_ref_filtered_not_null(
+                filtered_refs, resolved_col[1], resolved_col[0], resolved_col[2], len(bound_scope.sources)
+            )
             if info.error is not None:
                 allowed, theorem, reason = False, "rule12_unsound_nullable", info.error
-            elif resolve_binding_scope(col_ref, node) is not node:
+            elif bound_scope is not node:
                 allowed, theorem = False, "rule12_unsound_nullable"
                 reason = (
                     f"Blocked: {info.label} binds to an enclosing query; "
                     f"AVG({info.label}) aggregates the outer query while COUNT(*) aggregates the inner query."
+                )
+            elif filtered_not_null:
+                allowed, theorem = True, "rule12_sound_not_null"
+                reason = (
+                    f"Allowed: {info.label} is filtered by IS NOT NULL in the WHERE clause; "
+                    f"AVG({info.label}) equals SUM({info.label}) / COUNT(*)."
                 )
             elif not info.is_not_null:
                 allowed, theorem = False, "rule12_unsound_nullable"
