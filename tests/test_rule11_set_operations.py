@@ -230,6 +230,20 @@ class TestRule11SetOperations(unittest.TestCase):
             with self.subTest(sql=sql):
                 self.assert_allowed(sql)
 
+    def test_column_named_null_is_not_the_null_value(self) -> None:
+        self.conn.executescript("""CREATE TABLE w ("NULL" TEXT NOT NULL); INSERT INTO w VALUES ('1');""")
+        self.conn.execute("INSERT INTO u VALUES (1)")
+        left = 'COALESCE("NULL", 0)'
+        for operator, negation in (("EXCEPT", "NOT "), ("INTERSECT", "")):
+            with self.subTest(operator=operator):
+                sql = f"SELECT {left} FROM w {operator} SELECT k FROM u"
+                rewrite = f"SELECT DISTINCT {left} FROM w WHERE {negation}EXISTS (SELECT 1 FROM u WHERE u.k = {left})"
+                self.assertNotEqual(fetch_rows(self.conn, sql), fetch_rows(self.conn, rewrite))
+                for column in ('"NULL"', '("NULL")'):
+                    self.assert_blocked(sql.replace('"NULL"', column), "different types")
+                for value in ("NULL", "(NULL)"):
+                    self.assert_allowed(f"SELECT COALESCE({value}, 0) FROM w {operator} SELECT k FROM u")
+
     def test_schema_without_types_does_not_block(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             schema = Path(folder) / "schema.sql"

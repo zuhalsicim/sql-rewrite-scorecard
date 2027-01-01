@@ -26,6 +26,7 @@ from sql_rewrite_scorecard.tokens import (
     find_matching_paren,
     format_tokens,
     is_from_clause,
+    is_null_literal,
     is_punct,
     is_word,
     split_top_level_commas,
@@ -147,7 +148,7 @@ def _read_columns(
         if target == COALESCE:
             start = next(pos for pos in range(len(item)) if is_word(item, pos, "COALESCE")) + 1
             args = split_top_level_commas(item[start + 1 : find_matching_paren(item, start)])
-            kinds = {read(arg).kind for arg in args if format_tokens(unwrap_parens(arg)).upper() != "NULL"}
+            kinds = {read(arg).kind for arg in args if not is_null_literal(arg)}
             return kinds.pop() if len(kinds) == 1 else None
         if target == CONSTANT and next(kind for kind, _ in item if kind in ("NUM", "STR")) == "STR":
             return "text"
