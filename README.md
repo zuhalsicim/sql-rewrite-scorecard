@@ -190,6 +190,7 @@ Full 10-rule verdicts, counterexamples, and Lean theorem names are in [SCORECARD
 | `rule05` | `OUTER JOIN ... WHERE r.col <op> ...` | `WHERE` filters a null-producing outer-join column with `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `LIKE`, or `BETWEEN` (excluding `IS NULL` and `IS NOT NULL`). | `rule05_unsound_outer_join` |
 | `rule07` | `x NOT IN (a, b, ...)` | A literal `NULL` drops every row. A nullable list column, including one made nullable by an outer join, drops rows where its value is `NULL`. | `rule07_not_in_with_null_always_false`, `rule07_unsound_nullable` |
 | `rule10` | `WHERE x = x` | Column `x` is nullable or null-extended by an outer join. | `rule10_unsound_nullable`, `rule10_sound_not_null` |
+| `rule11` | `SELECT x FROM r EXCEPT SELECT y FROM s` and `INTERSECT` | A compared column is nullable, null-extended by an outer join, `NULL` in a total row, or cannot be verified; the collations differ; or `INTERSECT` is mixed with another set operator, because engines disagree on the order. | `rule11_except_unsound_nullable`, `rule11_except_sound_not_null`, `rule11_intersect_unsound_nullable`, `rule11_intersect_sound_not_null` |
 | `rule14` | `SUM(a + b)` | A term is nullable, null-extended by an outer join, or cannot be verified. | Lean theorem not written yet |
 
 ### Action Inputs and Outputs

@@ -5,6 +5,7 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Rule 11 checks `EXCEPT` against `NOT EXISTS` and `INTERSECT` against `EXISTS` (#19).
 - Rule 9 also checks `IFNULL(x, 0) + y`, `y + COALESCE(x, 0)` and `y + IFNULL(x, 0)`, including quoted function names (#155).
 
 ### Fixed

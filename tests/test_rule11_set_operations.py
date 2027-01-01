@@ -1,0 +1,263 @@
+# Copyright 2026 Zuhal Karadavut
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for Rule 11: EXCEPT to NOT EXISTS and INTERSECT to EXISTS."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from schema_gate import QueryFinding, load_schema_connection, scan_sql_text
+
+from tests._helpers import fetch_rows, load_db, run_cli
+
+DDL = [
+    "CREATE TABLE r (x INT, k INT NOT NULL, name TEXT NOT NULL COLLATE NOCASE);",
+    "CREATE TABLE s (y INT, k INT NOT NULL, name TEXT NOT NULL);",
+    "CREATE TABLE u (k INT NOT NULL);",
+]
+
+
+class TestRule11SetOperations(unittest.TestCase):
+    def setUp(self) -> None:
+        self.conn = load_db(DDL)
+        self.addCleanup(self.conn.close)
+
+    def scan(self, sql: str) -> list[QueryFinding]:
+        return scan_sql_text(self.conn, sql, rules="rule11")
+
+    def only(self, sql: str) -> QueryFinding:
+        findings = self.scan(sql)
+        self.assertEqual(len(findings), 1, sql)
+        return findings[0]
+
+    def assert_blocked(self, sql: str, why: str) -> QueryFinding:
+        finding = self.only(sql)
+        self.assertFalse(finding.allowed, sql)
+        self.assertIn(why, finding.reason)
+        return finding
+
+    def assert_allowed(self, sql: str) -> QueryFinding:
+        finding = self.only(sql)
+        self.assertTrue(finding.allowed, finding.reason)
+        return finding
+
+    def test_both_nullable_is_blocked_with_the_counterexample(self) -> None:
+        for operator in ("EXCEPT", "INTERSECT"):
+            with self.subTest(operator=operator):
+                finding = self.assert_blocked(f"SELECT x FROM r {operator} SELECT y FROM s", "r.x is nullable")
+                self.assertEqual(finding.lean_theorem, f"rule11_{operator.lower()}_unsound_nullable")
+                self.assertEqual(finding.display_expression(), f"r.x {operator} s.y")
+
+    def test_both_not_null_is_allowed_with_the_proof(self) -> None:
+        for operator, rewrite in (("EXCEPT", "NOT EXISTS"), ("INTERSECT", "EXISTS")):
+            with self.subTest(operator=operator):
+                finding = self.assert_allowed(f"SELECT k FROM r {operator} SELECT k FROM s")
+                self.assertEqual(finding.lean_theorem, f"rule11_{operator.lower()}_sound_not_null")
+                self.assertIn(rewrite, finding.reason)
+
+    def test_one_nullable_side_is_blocked_without_claiming_a_counterexample(self) -> None:
+        for sql, column in (
+            ("SELECT x FROM r EXCEPT SELECT k FROM s", "r.x"),
+            ("SELECT k FROM r INTERSECT SELECT y FROM s", "s.y"),
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(self.assert_blocked(sql, f"{column} is nullable").lean_theorem, "")
+
+    def test_outer_join_null_extension_is_blocked(self) -> None:
+        self.assert_blocked(
+            "SELECT s.k FROM r LEFT JOIN s ON r.k = s.k EXCEPT SELECT k FROM u",
+            "s.k can be null-extended by an outer join",
+        )
+        self.assert_blocked(
+            "SELECT k FROM u INTERSECT SELECT s.k FROM r LEFT JOIN s ON r.k = s.k",
+            "s.k can be null-extended by an outer join",
+        )
+
+    def test_total_row_is_blocked(self) -> None:
+        for target in ("k", "1"):
+            with self.subTest(target=target):
+                self.assert_blocked(
+                    f"SELECT {target} FROM r GROUP BY ROLLUP (k) EXCEPT SELECT k FROM s", "NULL in a total row"
+                )
+        self.assert_allowed("SELECT COUNT(*) FROM r GROUP BY ROLLUP (k) EXCEPT SELECT k FROM s")
+
+    def test_cte_derived_table_and_expression_are_blocked(self) -> None:
+        for sql in (
+            "WITH c AS (SELECT k FROM r) SELECT k FROM c EXCEPT SELECT k FROM s",
+            "SELECT d.k FROM (SELECT k FROM r) AS d EXCEPT SELECT k FROM s",
+            "SELECT k + 1 FROM r EXCEPT SELECT k FROM s",
+            "SELECT * FROM u EXCEPT SELECT k FROM s",
+            "SELECT NULL EXCEPT SELECT k FROM s",
+            "SELECT k FROM r EXCEPT VALUES (1)",
+            "SELECT nope FROM r EXCEPT SELECT k FROM s",
+        ):
+            with self.subTest(sql=sql):
+                self.assert_blocked(sql, "Blocked: ")
+
+    def test_statement_with_a_cte_named_like_a_table_is_blocked(self) -> None:
+        self.assert_blocked(
+            "INSERT INTO u WITH r AS (SELECT NULL AS k) SELECT k FROM r EXCEPT SELECT k FROM s", "Blocked: "
+        )
+
+    def test_values_that_are_never_null_are_allowed(self) -> None:
+        for target in ("1", "COUNT(*)", "COALESCE(x, 0)", "r.k AS id", "DISTINCT k"):
+            with self.subTest(target=target):
+                self.assert_allowed(f"SELECT {target} FROM r EXCEPT SELECT k FROM s")
+
+    def test_where_filter_removes_nulls(self) -> None:
+        self.assert_allowed(
+            "SELECT x FROM r WHERE x IS NOT NULL EXCEPT SELECT y FROM s WHERE y IS NOT NULL AND k > 1"
+        )
+        self.assert_blocked(
+            "SELECT x FROM r WHERE x IS NOT NULL OR k > 1 EXCEPT SELECT k FROM s", "r.x is nullable"
+        )
+
+    def test_columns_are_compared_by_position(self) -> None:
+        finding = self.assert_allowed("SELECT k, 1 FROM r EXCEPT SELECT k, k FROM s")
+        self.assertEqual((finding.outer_column, finding.inner_column), ("r.k, 1", "s.k, s.k"))
+        self.assertEqual(finding.lean_theorem, "", "the proof covers one column")
+        self.assert_blocked("SELECT k, x FROM r EXCEPT SELECT k, y FROM s", "r.x is nullable")
+        self.assert_blocked("SELECT k, k FROM r EXCEPT SELECT k FROM s", "different number of columns")
+
+    def test_different_collations_are_blocked(self) -> None:
+        self.conn.execute("INSERT INTO r VALUES (1, 1, 'a')")
+        self.conn.execute("INSERT INTO s VALUES (1, 1, 'A')")
+        self.assertEqual(fetch_rows(self.conn, "SELECT name FROM r EXCEPT SELECT name FROM s"), [])
+        self.assertEqual(
+            fetch_rows(
+                self.conn,
+                "SELECT DISTINCT name FROM r WHERE NOT EXISTS (SELECT 1 FROM s WHERE s.name = r.name)",
+            ),
+            [("a",)],
+        )
+        finding = self.assert_blocked("SELECT name FROM r EXCEPT SELECT name FROM s", "collation")
+        self.assertEqual(finding.lean_theorem, "")
+        # Text that is not a column has no collation of its own.
+        for other in ("COALESCE(name, 'x')", "'A'"):
+            with self.subTest(other=other):
+                self.assert_blocked(f"SELECT name FROM r EXCEPT SELECT {other} FROM s", "collation")
+                self.assert_blocked(f"SELECT {other} FROM s INTERSECT SELECT name FROM r", "collation")
+        self.assert_allowed("SELECT name FROM s EXCEPT SELECT COALESCE(name, 'x') FROM s")
+
+    def test_text_compared_with_a_number_is_blocked(self) -> None:
+        # = turns '1' into 1 for an INT column, EXCEPT compares the values as they are.
+        self.conn.executescript("CREATE TABLE w (t TEXT NOT NULL, b); INSERT INTO w VALUES ('1', 1);")
+        self.conn.execute("INSERT INTO u VALUES (1)")
+        self.assertEqual(fetch_rows(self.conn, "SELECT t FROM w EXCEPT SELECT k FROM u"), [("1",)])
+        self.assertEqual(
+            fetch_rows(self.conn, "SELECT DISTINCT t FROM w WHERE NOT EXISTS (SELECT 1 FROM u WHERE u.k = w.t)"), []
+        )
+        for sql in (
+            "SELECT t FROM w EXCEPT SELECT k FROM u",
+            "SELECT t FROM w EXCEPT SELECT 1",
+            "SELECT k FROM u INTERSECT SELECT '1'",
+            "SELECT t FROM w EXCEPT SELECT b FROM w WHERE b IS NOT NULL",
+            "SELECT k FROM u EXCEPT SELECT COALESCE(t, 0) FROM w",
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(self.assert_blocked(sql, "different types").lean_theorem, "")
+        for sql in (
+            "SELECT t FROM w EXCEPT SELECT 'x'",
+            "SELECT k FROM u EXCEPT SELECT -1 AS missing",
+            "SELECT b FROM w WHERE b IS NOT NULL EXCEPT SELECT 1",
+            "SELECT 1 EXCEPT SELECT 'x'",
+        ):
+            with self.subTest(sql=sql):
+                self.assert_allowed(sql)
+
+    def test_schema_without_types_does_not_block(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            schema = Path(folder) / "schema.sql"
+            schema.write_text("CREATE TABLE p (a integer NOT NULL, b bigint NOT NULL);", encoding="utf-8")
+            for dialect in ("postgres", "mysql"):
+                with self.subTest(dialect=dialect):
+                    conn = load_schema_connection(schema, dialect)
+                    self.addCleanup(conn.close)
+                    for sql in ("SELECT a FROM p EXCEPT SELECT b FROM p", "SELECT a FROM p EXCEPT SELECT 1"):
+                        self.assertTrue(scan_sql_text(conn, sql, rules="rule11")[0].allowed)
+
+    def test_chain_mixing_intersect_with_another_operator_is_blocked(self) -> None:
+        # SQLite runs this from left to right; PostgreSQL and DuckDB run INTERSECT first and return 1 and 2.
+        chain = "SELECT 1 UNION SELECT 2"
+        rows = fetch_rows(self.conn, f"SELECT * FROM ({chain}) EXCEPT SELECT 2 INTERSECT SELECT 3")
+        self.assertEqual(rows, [])
+
+        for sql, count in (
+            ("SELECT k FROM r EXCEPT SELECT k FROM s INTERSECT SELECT k FROM u", 2),
+            ("SELECT k FROM r INTERSECT SELECT k FROM s EXCEPT SELECT k FROM u", 2),
+            ("SELECT k FROM r UNION SELECT k FROM s INTERSECT SELECT k FROM u", 1),
+        ):
+            with self.subTest(sql=sql):
+                findings = self.scan(sql)
+                self.assertEqual(len(findings), count)
+                for finding in findings:
+                    self.assertFalse(finding.allowed)
+                    self.assertIn("order", finding.reason)
+                    self.assertEqual(finding.lean_theorem, "")
+
+    def test_chain_of_one_operator_checks_every_step(self) -> None:
+        findings = self.scan("SELECT k FROM r EXCEPT SELECT k FROM s EXCEPT SELECT y FROM s")
+        self.assertEqual([item.allowed for item in findings], [True, False])
+        self.assertEqual([item.inner_column for item in findings], ["s.k", "s.y"])
+
+    def test_except_after_union_checks_both_sides_of_the_union(self) -> None:
+        self.assert_blocked("SELECT k FROM u UNION SELECT x FROM r EXCEPT SELECT y FROM s", "r.x is nullable")
+        self.assert_allowed("SELECT k FROM u UNION ALL SELECT k FROM r EXCEPT SELECT k FROM s")
+
+    def test_union_and_all_variants_are_not_reported(self) -> None:
+        for operator in ("UNION", "UNION ALL", "EXCEPT ALL", "INTERSECT ALL"):
+            with self.subTest(operator=operator):
+                self.assertEqual(self.scan(f"SELECT x FROM r {operator} SELECT y FROM s"), [])
+
+    def test_except_that_lists_columns_is_not_a_set_operation(self) -> None:
+        self.assertEqual(self.scan("SELECT * EXCEPT (x) FROM r"), [])
+        self.assertEqual(self.scan("SELECT r.* EXCEPT (x) FROM r"), [])
+
+    def test_distinct_keyword_after_the_operator(self) -> None:
+        self.assert_allowed("SELECT k FROM r EXCEPT DISTINCT SELECT k FROM s")
+        self.assert_blocked("SELECT x FROM r INTERSECT DISTINCT SELECT y FROM s", "r.x is nullable")
+
+    def test_parentheses_and_nested_queries(self) -> None:
+        for sql in (
+            "(SELECT x FROM r) EXCEPT (SELECT y FROM s)",
+            "(SELECT x FROM r EXCEPT SELECT y FROM s) UNION ALL SELECT k FROM u",
+            "SELECT k FROM u WHERE k IN (SELECT x FROM r EXCEPT SELECT y FROM s)",
+            "SELECT d.x FROM (SELECT x FROM r EXCEPT SELECT y FROM s) AS d",
+            "WITH c AS (SELECT x FROM r EXCEPT SELECT y FROM s) SELECT x FROM c",
+            "INSERT INTO u SELECT x FROM r EXCEPT SELECT y FROM s",
+        ):
+            with self.subTest(sql=sql):
+                self.assert_blocked(sql, "r.x is nullable")
+        self.assert_allowed("INSERT INTO u SELECT k FROM r EXCEPT SELECT k FROM s")
+
+    def test_compound_operand_is_blocked(self) -> None:
+        findings = self.scan("(SELECT k FROM r EXCEPT SELECT k FROM s) EXCEPT SELECT k FROM u")
+        self.assertEqual(sorted(item.allowed for item in findings), [False, True])
+        # The first SELECT alone would look safe.
+        self.assert_blocked("SELECT k FROM r EXCEPT (SELECT k FROM s UNION SELECT NULL)", "not a plain SELECT")
+
+    def test_column_of_an_enclosing_query_is_blocked(self) -> None:
+        self.assert_blocked(
+            "SELECT k FROM r WHERE EXISTS (SELECT r.k INTERSECT SELECT s.k FROM s)", "enclosing query"
+        )
+
+    def test_cli_runs_only_the_selected_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            schema = Path(folder) / "schema.sql"
+            schema.write_text("\n".join(DDL), encoding="utf-8")
+            sql = "SELECT x FROM r EXCEPT SELECT y FROM s"
+            base = ["--schema", str(schema), "--query", sql, "--format", "json", "--rules"]
+            code, out, _ = run_cli([*base, "rule11"])
+            report = json.loads(out)
+            self.assertEqual((code, report["blocked_count"]), (1, 1))
+            self.assertEqual(report["findings"][0]["rule"], "rule11")
+            code, out, _ = run_cli([*base, "rule10"])
+            self.assertEqual((code, json.loads(out)["checked_count"]), (0, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

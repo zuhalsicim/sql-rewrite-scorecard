@@ -1,7 +1,7 @@
 # Copyright 2026 Zuhal Karadavut
 # SPDX-License-Identifier: Apache-2.0
 
-"""Column-reference parsing, compound branch splitting, and NOT IN subquery site extraction."""
+"""Column-reference parsing and NOT IN subquery site extraction."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 
+from sql_rewrite_scorecard.compound import split_compound_branches
 from sql_rewrite_scorecard.models import ColumnRef, JoinNode, NotInSite, QueryAnalysis, Token
 from sql_rewrite_scorecard.rule01_outer_filter import where_conjunct_spans
 from sql_rewrite_scorecard.select_targets import non_null_select_target
@@ -285,31 +286,6 @@ def _match_not_in(
     ):
         return None
     return lhs_ref, rhs_open, rhs_close, next_idx, guarded
-
-
-def split_compound_branches(tokens: list[Token]) -> list[list[Token]]:
-    branches: list[list[Token]] = []
-    start = 0
-    depth = 0
-    pos = 0
-    end = len(tokens)
-    while pos < end:
-        if is_punct(tokens, pos, "("):
-            depth += 1
-        elif is_punct(tokens, pos, ")"):
-            depth = max(0, depth - 1)
-        elif depth == 0 and is_word(tokens, pos, "UNION", "INTERSECT", "EXCEPT"):
-            if pos > start:
-                branches.append(tokens[start:pos])
-            pos += 1
-            if is_word(tokens, pos, "ALL"):
-                pos += 1
-            start = pos
-            continue
-        pos += 1
-    if start < end:
-        branches.append(tokens[start:end])
-    return branches
 
 
 def _names_grouping_sets(clause: list[Token]) -> bool:
