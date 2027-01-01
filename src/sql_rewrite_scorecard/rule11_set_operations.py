@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass, replace
 
@@ -41,6 +42,25 @@ _NO_AGGREGATE = frozenset(
 )
 
 
+# The words that show one of these starts a clause. Otherwise it is a column, which the shared parser may
+# still read as the start of a clause, and so miss a column or a join.
+_CLAUSE_OPENERS = {"FETCH": ("FIRST", "NEXT"), "FOR": ("UPDATE", "SHARE", "NO", "KEY")}
+_INTEGER_TYPE = re.compile(r"\b(?:(?:TINY|SMALL|MEDIUM|BIG)?INT|INTEGER|INT[248])\b")
+
+
+def _has_column_named_like_a_clause(tokens: list[Token]) -> bool:
+    for pos, (kind, text) in enumerate(tokens):
+        # r.window is read correctly.
+        if kind != "WORD" or (pos and tokens[pos - 1][1] == "."):
+            continue
+        word = text.upper()
+        if word == "WINDOW" and not is_word(tokens, pos + 2, "AS"):
+            return True
+        if word in _CLAUSE_OPENERS and not is_word(tokens, pos + 1, *_CLAUSE_OPENERS[word]):
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class _Column:
     """One selected column, with the reason it may be NULL or cannot be checked."""
@@ -75,7 +95,9 @@ def _select_items(branch: list[Token]) -> list[list[Token]]:
                 return []
             if is_word(branch, pos, "SELECT"):
                 start = pos + 1
-        elif is_from_clause(branch, pos) or is_word(branch, pos, *FROM_STOP_KEYWORDS):
+        elif is_from_clause(branch, pos) or (
+            is_word(branch, pos, *FROM_STOP_KEYWORDS) and branch[pos - 1][1] != "."
+        ):
             end = pos
             break
     if start is None:
@@ -113,7 +135,7 @@ def _column_kind(conn: sqlite3.Connection, table: str, column: str) -> str:
     """Group the text types and the number types. Any other type, such as DATE, only matches itself."""
     rows = conn.execute("SELECT type FROM pragma_table_info(?) WHERE lower(name) = ?", (table, column)).fetchall()
     declared = str(rows[0][0]).upper() if rows else ""
-    if "INT" in declared:
+    if _INTEGER_TYPE.search(declared):
         return "number"
     if any(name in declared for name in ("CHAR", "CLOB", "TEXT")):
         return "text"
@@ -136,6 +158,9 @@ def _read_columns(
     if branch and branch[-1] == ("OTHER", "*"):
         # PostgreSQL: FROM r * also reads the tables that inherit from r, which have the same columns.
         branch = branch[:-1]
+    if _has_column_named_like_a_clause(branch):
+        label = format_tokens(branch)
+        return [_Column(label, f"{label} has a column named like a clause, such as window; qualify it")]
     items = _select_items(branch)
     if not items:
         return []

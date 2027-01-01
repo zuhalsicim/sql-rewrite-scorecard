@@ -244,6 +244,21 @@ class TestRule11SetOperations(unittest.TestCase):
                 for value in ("NULL", "(NULL)"):
                     self.assert_allowed(f"SELECT COALESCE({value}, 0) FROM w {operator} SELECT k FROM u")
 
+    def test_column_named_like_a_clause_does_not_cut_the_query_short(self) -> None:
+        self.conn.executescript("""
+            CREATE TABLE t (k INT NOT NULL, window INT, fetch INT, for INT);
+            CREATE TABLE v (k INT NOT NULL, window INT NOT NULL);
+        """)
+        join = "SELECT r.k FROM r JOIN s ON window = 1 RIGHT JOIN u ON s.k = u.k"
+        for operator in ("EXCEPT", "INTERSECT"):
+            for branch in ("SELECT k, window FROM t", "SELECT k, fetch FROM t", "SELECT k, for FROM t", join):
+                with self.subTest(operator=operator, branch=branch):
+                    self.assert_blocked(f"{branch} {operator} {branch}", "named like a clause")
+            # A real WINDOW clause and a qualified column are still read.
+            for branch in ("SELECT k FROM v WINDOW w AS (ORDER BY k)", "SELECT k, v.window FROM v"):
+                with self.subTest(operator=operator, branch=branch):
+                    self.assert_allowed(f"{branch} {operator} {branch}")
+
     def test_schema_without_types_does_not_block(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             schema = Path(folder) / "schema.sql"
@@ -260,7 +275,7 @@ class TestRule11SetOperations(unittest.TestCase):
             schema.write_text(
                 "CREATE TABLE p (a int NOT NULL, b varchar(8) NOT NULL, c date NOT NULL, d decimal(10,2) NOT NULL,"
                 " e enum('x','y') NOT NULL, f bigint unsigned NOT NULL, g char(3) NOT NULL, h varchar(8) NOT NULL,"
-                " i varchar(8) NOT NULL);\n"
+                " i varchar(8) NOT NULL, k point NOT NULL, m multipoint NOT NULL);\n"
                 "ALTER TABLE p MODIFY h int NOT NULL, CHANGE i j datetime NOT NULL;",
                 encoding="utf-8",
             )
@@ -269,6 +284,8 @@ class TestRule11SetOperations(unittest.TestCase):
         for left, right, allowed in (
             ("a", "b", False),
             ("a", "c", False),
+            ("k", "a", False),
+            ("m", "a", False),
             ("b", "c", False),
             ("a", "e", False),
             ("b", "h", False),
@@ -283,6 +300,9 @@ class TestRule11SetOperations(unittest.TestCase):
         ):
             with self.subTest(left=left, right=right):
                 finding = scan_sql_text(conn, f"SELECT {left} FROM p EXCEPT SELECT {right} FROM p", rules="rule11")[0]
+                self.assertEqual(finding.allowed, allowed, finding.reason)
+                sql = f"SELECT {left} FROM p INTERSECT SELECT {right} FROM p"
+                finding = scan_sql_text(conn, sql, rules="rule11")[0]
                 self.assertEqual(finding.allowed, allowed, finding.reason)
 
     def test_mysql_values_that_are_not_columns_are_compared(self) -> None:
