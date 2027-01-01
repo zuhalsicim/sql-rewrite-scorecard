@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from sql_rewrite_scorecard.models import JoinNode, NotInSite, QueryAnalysis, SourceRef, Token
+from sql_rewrite_scorecard.sqlite_names import sqlite_name_key
 from sql_rewrite_scorecard.subquery_sites import (
     collect_not_in_sites_with,
     extract_lhs_column_ref,
@@ -36,14 +37,14 @@ _ON_STOP_KEYWORDS = CLAUSE_STOP_KEYWORDS | frozenset({"VALUES", "SET"})
 def parse_optional_alias(tokens: list[Token], idx: int) -> tuple[str | None, int]:
     if is_word(tokens, idx, "AS"):
         if idx + 1 < len(tokens) and tokens[idx + 1][0] in ("WORD", "IDENT"):
-            return tokens[idx + 1][1].lower(), idx + 2
+            return sqlite_name_key(tokens[idx + 1][1]), idx + 2
         raise ValueError("Expected alias after AS.")
     if idx < len(tokens):
         kind, val = tokens[idx]
         if kind == "IDENT":
-            return val.lower(), idx + 1
+            return sqlite_name_key(val), idx + 1
         if kind == "WORD" and val.upper() not in NON_ALIAS_KEYWORDS:
-            return val.lower(), idx + 1
+            return sqlite_name_key(val), idx + 1
     return None, idx
 
 
@@ -203,17 +204,17 @@ def parse_table_factor(
     if kind not in ("WORD", "IDENT"):
         raise ValueError(f"Unexpected token {val!r} in FROM clause.")
     pos = idx + 1
-    table_name = val.lower()
+    table_name = sqlite_name_key(val)
     schema_qualified = False
     if pos + 1 < end and is_punct(tokens, pos, ".") and tokens[pos + 1][0] in ("WORD", "IDENT"):
-        table_name = tokens[pos + 1][1].lower()
+        table_name = sqlite_name_key(tokens[pos + 1][1])
         pos += 2
         schema_qualified = True
     after_arguments = _skip_brackets(tokens, pos)
     is_function = after_arguments != pos
     alias, pos = parse_optional_alias(tokens, after_arguments)
     after_columns = _skip_brackets(tokens, pos)
-    name = alias or table_name
+    name = table_name if alias is None else alias
     if not schema_qualified and table_name in ctes:
         cte_node = ctes[table_name]
         return _derived_source(
@@ -288,7 +289,7 @@ def parse_with_clauses(
         while pos < end:
             if tokens[pos][0] not in ("WORD", "IDENT"):
                 break
-            cte_name = tokens[pos][1].lower()
+            cte_name = sqlite_name_key(tokens[pos][1])
             pos += 1
             has_col_list = is_punct(tokens, pos, "(")
             if has_col_list:
@@ -332,7 +333,7 @@ def _passthrough_table(tokens, pos, ctes):
     rest = tokens[pos:]
     if len(rest) < 4 or not is_word(rest, 0, "SELECT") or not rest[1][1] == "*" or not is_word(rest, 2, "FROM"):
         return None
-    table = rest[3][1].lower() if rest[3][0] in ("WORD", "IDENT") else None
+    table = sqlite_name_key(rest[3][1]) if rest[3][0] in ("WORD", "IDENT") else None
     if table is None:
         return None
     tail = rest[4:]

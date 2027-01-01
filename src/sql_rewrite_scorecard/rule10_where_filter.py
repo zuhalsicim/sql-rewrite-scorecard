@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from sql_rewrite_scorecard.ast_visitors import parse_join_op, parse_optional_alias, skip_join_condition
 from sql_rewrite_scorecard.models import JoinNode, Token
 from sql_rewrite_scorecard.nullability import is_shadowed_bool_column, unverified_projection
+from sql_rewrite_scorecard.sqlite_names import ref_key, sqlite_name_key
 from sql_rewrite_scorecard.subquery_sites import parse_bare_column_ref
 from sql_rewrite_scorecard.tokens import (
     FROM_STOP_KEYWORDS,
@@ -55,9 +56,8 @@ def parse_schema_column_ref(
     ref = parse_bare_column_ref(unwrapped)
     if ref is None:
         return None
-    qual, col = ref
-    schema = unwrapped[0][1].lower() if len(unwrapped) == 5 else None
-    return schema, (qual.lower() if qual is not None else None), col.lower()
+    schema = sqlite_name_key(unwrapped[0][1]) if len(unwrapped) == 5 else None
+    return schema, *ref_key(ref)
 
 
 def _at_from_boundary(tokens: list[Token], pos: int, end: int) -> bool:
@@ -116,11 +116,11 @@ def _collect_from_sources(
             pos = next_pos
         elif tokens[pos][0] in ("WORD", "IDENT"):
             schema: str | None = None
-            table = tokens[pos][1].lower()
+            table = sqlite_name_key(tokens[pos][1])
             pos += 1
             if pos + 1 < end and is_punct(tokens, pos, ".") and tokens[pos + 1][0] in ("WORD", "IDENT"):
                 schema = table
-                table = tokens[pos + 1][1].lower()
+                table = sqlite_name_key(tokens[pos + 1][1])
                 pos += 2
             if pos < end and is_punct(tokens, pos, "("):
                 pos = find_matching_paren(tokens, pos) + 1
@@ -128,7 +128,7 @@ def _collect_from_sources(
             pos, col_list_ok = _skip_column_alias_list(tokens, pos, end, alias)
             if not col_list_ok:
                 return [], False
-            sources.append((schema, alias or table))
+            sources.append((schema, table if alias is None else alias))
         else:
             return [], False
         pos = skip_join_condition(tokens, pos, end)
@@ -221,7 +221,7 @@ def is_rule10_where_filtered(
         return False
 
     target_table, target_col, target_alias = resolved_key
-    target_eff_alias = target_alias or target_table
+    target_eff_alias = target_table if target_alias is None else target_alias
     alias_counts = Counter(alias for _, alias in context.from_sources if alias is not None)
     schema_alias_counts = Counter(context.from_sources)
     alias_collides = alias_counts[target_eff_alias] > 1

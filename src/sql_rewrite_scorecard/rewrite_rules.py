@@ -24,6 +24,7 @@ from sql_rewrite_scorecard.rule01_not_in import (
     rule01_theorem,
 )
 from sql_rewrite_scorecard.rule_tautology import check_rule04_expr, check_rule10_self_equality
+from sql_rewrite_scorecard.sqlite_names import ref_key
 from sql_rewrite_scorecard.subquery_sites import is_ref_filtered_not_null, not_null_filtered_refs
 from sql_rewrite_scorecard.tokens import (
     FLIPPED_OPS,
@@ -70,9 +71,9 @@ def _has_nonnull_fallback_arg(
         ref = parse_bare_column_ref(arg) or is_shadowed_bool_column(arg, node, tables, columns)
         if ref is None:
             continue
-        qual, col = ref
+        qual, col = ref_key(ref)
         for table, alias in node.sources:
-            if table is not None and (qual is None or alias == qual.lower()) and col.lower() in columns.get(table, {}):
+            if table is not None and (qual is None or alias == qual) and col in columns.get(table, {}):
                 return True
     return all(is_null_literal(arg) or is_nonnull_literal(arg, node, tables, columns) for arg in args)
 

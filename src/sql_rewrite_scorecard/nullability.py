@@ -13,6 +13,7 @@ from sql_rewrite_scorecard.ast_visitors import format_ref, parse_bare_column_ref
 from sql_rewrite_scorecard.models import ColumnNullability, ColumnRef, JoinNode, SourceRef, Token
 from sql_rewrite_scorecard.mysql_ddl import load_mysql_schema
 from sql_rewrite_scorecard.postgres_ddl import load_postgres_schema
+from sql_rewrite_scorecard.sqlite_names import ref_key, sqlite_name_key
 from sql_rewrite_scorecard.tokens import (
     find_matching_paren,
     format_tokens,
@@ -43,9 +44,9 @@ def validate_identifiers(table: str, column: str) -> None:
 def notnull_flag(conn: sqlite3.Connection, table: str, column: str) -> int | None:
     validate_identifiers(table, column)
     rows = conn.execute('SELECT name, "notnull" FROM pragma_table_info(?)', (table,)).fetchall()
-    target = column.lower()
+    target = sqlite_name_key(column)
     for name, notnull in rows:
-        if str(name).lower() == target:
+        if sqlite_name_key(str(name)) == target:
             if int(notnull):
                 return 1
             return 1 if _sqlite_check_forbids_null(conn, table, column) else 0
@@ -127,12 +128,12 @@ def load_schema_catalog(
     rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetchall()
     for (raw_table,) in rows:
         table_name = str(raw_table)
-        table_key = table_name.lower()
+        table_key = sqlite_name_key(table_name)
         tables[table_key] = table_name
         col_map: dict[str, str] = {}
         for col_row in conn.execute("SELECT name FROM pragma_table_info(?)", (table_name,)).fetchall():
             col_name = str(col_row[0])
-            col_map[col_name.lower()] = col_name
+            col_map[sqlite_name_key(col_name)] = col_name
         columns[table_key] = col_map
     return tables, columns
 
@@ -151,9 +152,9 @@ def resolve_column_ref(
     columns: dict[str, dict[str, str]],
 ) -> tuple[str, str, str | None] | str:
     qual, col = ref
-    col_key = col.lower()
+    col_key = sqlite_name_key(col)
     if qual is not None:
-        qual_key = qual.lower()
+        qual_key = sqlite_name_key(qual)
         exact_matches = [
             (tbl, alias_name)
             for tbl, alias_name in node.sources
@@ -191,8 +192,8 @@ def resolve_column_ref(
 
 
 def is_source_null_extended(node: JoinNode, table: str, alias: str | None) -> bool:
-    table_key = table.lower()
-    alias_key = alias.lower() if alias is not None else None
+    table_key = sqlite_name_key(table)
+    alias_key = sqlite_name_key(alias) if alias is not None else None
     return any(matches_source(ref, table_key, alias_key) for ref in node.null_extended)
 
 
@@ -205,7 +206,7 @@ def binding_scope(ref: ColumnRef, scopes: tuple[JoinNode, ...]) -> JoinNode:
     qual, _ = ref
     if qual is not None:
         for scope in scopes:
-            if any(alias == qual.lower() for _, alias in scope.sources):
+            if any(alias == sqlite_name_key(qual) for _, alias in scope.sources):
                 return scope
     return scopes[0]
 
@@ -225,7 +226,7 @@ def unverified_projection(ref: ColumnRef, node: JoinNode, tables: dict[str, str]
         return None
     if qual is None:
         return f"Blocked: could not verify projection nullability of {col} across derived table or CTE."
-    if any(tbl is not None and tbl in tables and alias == qual.lower() for tbl, alias in node.sources):
+    if any(tbl is not None and tbl in tables and alias == sqlite_name_key(qual) for tbl, alias in node.sources):
         return None
     return f"Blocked: could not verify projection nullability of derived or CTE reference {qual}.{col}."
 
@@ -249,7 +250,7 @@ def inspect_column_nullability(
             is_not_null=False,
             is_null_extended=bool(node.null_extended)
             if qual is None
-            else any(alias == qual.lower() for _, alias in node.null_extended),
+            else any(alias == sqlite_name_key(qual) for _, alias in node.null_extended),
             error=projection_error,
             resolved_key=None,
         )
@@ -264,7 +265,8 @@ def inspect_column_nullability(
             resolved_key=None,
         )
     table, col_name, alias = resolved
-    label = f"{alias or table}.{col_name}"
+    source = table if alias is None else alias or '""'
+    label = f"{source}.{col_name}"
     try:
         flag = notnull_flag(conn, table, col_name)
     except ValueError as exc:
@@ -289,7 +291,7 @@ def inspect_column_nullability(
         is_not_null=flag == 1,
         is_null_extended=null_ext,
         error=None,
-        resolved_key=(table.lower(), col_name.lower(), alias.lower() if alias is not None else None),
+        resolved_key=(sqlite_name_key(table), sqlite_name_key(col_name), alias),
     )
 
 
@@ -308,7 +310,7 @@ def find_null_extended_ref(
         return info.label
     qual, col = ref
     if info.error is not None and qual is not None:
-        qual_key = qual.lower()
+        qual_key = sqlite_name_key(qual)
         if any(alias_name == qual_key for _, alias_name in node.null_extended):
             return f"{qual}.{col}"
     return None
@@ -367,11 +369,10 @@ def classify_operand(
     ref = is_shadowed_bool_column(unwrapped, node, tables, columns) or parse_bare_column_ref(unwrapped)
     if ref is not None:
         info = inspect_column_nullability(conn, ref, node, tables, columns)
+        # Preserve component boundaries and distinguish a missing alias from "".
         if info.resolved_key is not None:
-            key = f"{info.resolved_key[0]}.{info.resolved_key[1]}.{info.resolved_key[2] or ''}"
-            return "COL", key, info
-        key = f"{(ref[0] or '').lower()}.{ref[1].lower()}"
-        return "UNRESOLVED_COL", key, info
+            return "COL", repr(info.resolved_key), info
+        return "UNRESOLVED_COL", repr(ref_key(ref)), info
     return "EXPR", format_tokens(unwrapped).lower(), None
 
 
@@ -395,13 +396,13 @@ def _check_forbids_null(tokens: list[Token], column: str) -> bool:
             conjuncts.append([])
             continue
         conjuncts[-1].append((kind, val))
-    target = [column.lower(), "is", "not", "null"]
+    target = [sqlite_name_key(column), "is", "not", "null"]
     for conjunct in conjuncts:
         unwrapped = unwrap_parens(conjunct)
         if (
             len(unwrapped) == 4
             and all(kind == "WORD" for kind, _ in unwrapped)
-            and [val.lower() for _, val in unwrapped] == target
+            and [sqlite_name_key(val) for _, val in unwrapped] == target
         ):
             return True
     return False

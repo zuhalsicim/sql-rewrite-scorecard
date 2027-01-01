@@ -17,6 +17,7 @@ from sql_rewrite_scorecard.nullability import (
 )
 from sql_rewrite_scorecard.rule04_between import check_rule04_between
 from sql_rewrite_scorecard.rule10_where_filter import Rule10WhereContext, is_rule10_where_filtered
+from sql_rewrite_scorecard.sqlite_names import ref_key
 from sql_rewrite_scorecard.tokens import (
     collect_atomic_predicates,
     format_tokens,
@@ -476,10 +477,7 @@ def check_rule10_self_equality(
         if key is not None or rhs_info.resolved_key is not None:
             same = key == rhs_info.resolved_key
         else:
-            same = (
-                (lhs_ref[0].lower() if lhs_ref[0] is not None else None, lhs_ref[1].lower())
-                == (rhs_ref[0].lower() if rhs_ref[0] is not None else None, rhs_ref[1].lower())
-            )
+            same = ref_key(lhs_ref) == ref_key(rhs_ref)
         if not same:
             continue
         filtered_not_null = (
