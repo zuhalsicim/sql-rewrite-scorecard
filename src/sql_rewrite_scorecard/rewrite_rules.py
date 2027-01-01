@@ -25,7 +25,7 @@ from sql_rewrite_scorecard.rule01_not_in import (
 )
 from sql_rewrite_scorecard.rule_tautology import check_rule04_expr, check_rule10_self_equality
 from sql_rewrite_scorecard.sqlite_names import ref_key
-from sql_rewrite_scorecard.subquery_sites import is_ref_filtered_not_null, not_null_filtered_refs
+from sql_rewrite_scorecard.subquery_sites import has_total_row, is_ref_filtered_not_null, not_null_filtered_refs
 from sql_rewrite_scorecard.tokens import (
     FLIPPED_OPS,
     collect_atomic_predicates,
@@ -402,6 +402,9 @@ def check_rule12_avg(
     """Check Rule 12: AVG(col) equivalence to SUM(col) / COUNT(*) on nullable or outer-joined columns."""
     findings: list[QueryFinding] = []
     filtered_refs = not_null_filtered_refs(branch_tokens)
+    window_total = has_total_row(branch_tokens) and any(
+        is_word(branch_tokens, i, "OVER") for i in range(len(branch_tokens))
+    )
     idx = 0
     end = len(branch_tokens)
     while idx < end:
@@ -479,7 +482,7 @@ def check_rule12_avg(
                     f"Blocked: {info.label} binds to an enclosing query; "
                     f"AVG({info.label}) aggregates the outer query while COUNT(*) aggregates the inner query."
                 )
-            elif filtered_not_null:
+            elif filtered_not_null and not window_total:
                 allowed, theorem = True, "rule12_sound_not_null"
                 reason = (
                     f"Allowed: {info.label} is filtered by IS NOT NULL in the WHERE clause; "

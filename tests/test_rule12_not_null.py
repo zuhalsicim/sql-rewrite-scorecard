@@ -21,6 +21,7 @@ class TestRule12NotNullFilter(unittest.TestCase):
                 ("SELECT AVG(m.x) FROM s LEFT JOIN m ON s.id = m.id WHERE m.x IS NOT NULL", True),
                 ("SELECT AVG(m.note) FROM m WHERE m.note IS NOT NULL OR m.id = 1", False),
                 ("SELECT (SELECT AVG(s.id) FROM m WHERE s.id IS NOT NULL) FROM s", False),
+                ("SELECT AVG(m.note) OVER () FROM m WHERE m.note IS NOT NULL GROUP BY ROLLUP(m.note)", False),
             ):
                 with self.subTest(sql=sql):
                     found = scan_sql_text(conn, sql, rules="rule12")
