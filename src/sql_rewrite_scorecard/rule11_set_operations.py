@@ -43,7 +43,7 @@ class _Column:
     nullable: bool = False
     # The base table and column, to compare collations.
     base: tuple[str, str] | None = None
-    # "text", "number", "" if the schema names no type, None if unknown.
+    # "text", "number", another type name, "" if the schema names no type, None if unknown.
     kind: str | None = None
 
 
@@ -78,15 +78,18 @@ def _select_items(branch: list[Token]) -> list[list[Token]]:
 
 
 def _column_kind(conn: sqlite3.Connection, table: str, column: str) -> str:
-    """Return the SQLite affinity of a column, with all numeric ones as one kind."""
+    """Group the text types and the number types. Any other type, such as DATE, only matches itself."""
     rows = conn.execute("SELECT type FROM pragma_table_info(?) WHERE lower(name) = ?", (table, column)).fetchall()
     declared = str(rows[0][0]).upper() if rows else ""
-    if "INT" not in declared:
-        if any(name in declared for name in ("CHAR", "CLOB", "TEXT")):
-            return "text"
-        if not declared or "BLOB" in declared:
-            return ""
-    return "number"
+    if "INT" in declared:
+        return "number"
+    if any(name in declared for name in ("CHAR", "CLOB", "TEXT")):
+        return "text"
+    if "BLOB" in declared:
+        return ""
+    if any(name in declared for name in ("REAL", "FLOA", "DOUB", "DEC", "NUMERIC", "BOOL")):
+        return "number"
+    return declared.split("(")[0].strip()
 
 
 def _read_columns(
@@ -117,7 +120,7 @@ def _read_columns(
 
     def read(item: list[Token]) -> _Column:
         target = extract_select_target([("WORD", "SELECT"), *item])
-        if target is None:
+        if target is None or any(is_word(item, pos, "COLLATE") for pos in range(len(item))):
             label = format_tokens(item)
             return _Column(label, f"{label} cannot be verified as NOT NULL")
         if total_row and target != COUNT_STAR:

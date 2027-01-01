@@ -143,6 +143,19 @@ class TestRule11SetOperations(unittest.TestCase):
                 self.assert_blocked(f"SELECT {other} FROM s INTERSECT SELECT name FROM r", "collation")
         self.assert_allowed("SELECT name FROM s EXCEPT SELECT COALESCE(name, 'x') FROM s")
 
+    def test_collate_inside_an_expression_is_blocked(self) -> None:
+        self.conn.executescript("CREATE TABLE v (name TEXT NOT NULL); INSERT INTO v VALUES ('a');")
+        self.conn.execute("INSERT INTO s VALUES (1, 1, 'A')")
+        left = "COALESCE(name COLLATE NOCASE, 'x')"
+        right = "COALESCE(name COLLATE BINARY, 'x')"
+        self.assertEqual(fetch_rows(self.conn, f"SELECT {left} FROM v EXCEPT SELECT {right} FROM s"), [])
+        rewrite = (
+            "SELECT DISTINCT COALESCE(v.name COLLATE NOCASE, 'x') FROM v WHERE NOT EXISTS (SELECT 1 FROM s "
+            "WHERE COALESCE(s.name COLLATE BINARY, 'x') = COALESCE(v.name COLLATE NOCASE, 'x'))"
+        )
+        self.assertEqual(fetch_rows(self.conn, rewrite), [("a",)])
+        self.assert_blocked(f"SELECT {left} FROM v EXCEPT SELECT {right} FROM s", "cannot be verified")
+
     def test_text_compared_with_a_number_is_blocked(self) -> None:
         # = turns '1' into 1 for an INT column, EXCEPT compares the values as they are.
         self.conn.executescript("CREATE TABLE w (t TEXT NOT NULL, b); INSERT INTO w VALUES ('1', 1);")
@@ -173,12 +186,42 @@ class TestRule11SetOperations(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             schema = Path(folder) / "schema.sql"
             schema.write_text("CREATE TABLE p (a integer NOT NULL, b bigint NOT NULL);", encoding="utf-8")
-            for dialect in ("postgres", "mysql"):
-                with self.subTest(dialect=dialect):
-                    conn = load_schema_connection(schema, dialect)
-                    self.addCleanup(conn.close)
-                    for sql in ("SELECT a FROM p EXCEPT SELECT b FROM p", "SELECT a FROM p EXCEPT SELECT 1"):
-                        self.assertTrue(scan_sql_text(conn, sql, rules="rule11")[0].allowed)
+            conn = load_schema_connection(schema, "postgres")
+            self.addCleanup(conn.close)
+            for sql in ("SELECT a FROM p EXCEPT SELECT b FROM p", "SELECT a FROM p EXCEPT SELECT 1"):
+                self.assertTrue(scan_sql_text(conn, sql, rules="rule11")[0].allowed)
+
+    def test_mysql_types_are_compared(self) -> None:
+        # MySQL compares 1 and '01' as numbers with =, but as strings in EXCEPT.
+        with tempfile.TemporaryDirectory() as folder:
+            schema = Path(folder) / "schema.sql"
+            schema.write_text(
+                "CREATE TABLE p (a int NOT NULL, b varchar(8) NOT NULL, c date NOT NULL, d decimal(10,2) NOT NULL,"
+                " e enum('x','y') NOT NULL, f bigint unsigned NOT NULL, g char(3) NOT NULL, h varchar(8) NOT NULL,"
+                " i varchar(8) NOT NULL);\n"
+                "ALTER TABLE p MODIFY h int NOT NULL, CHANGE i j datetime NOT NULL;",
+                encoding="utf-8",
+            )
+            conn = load_schema_connection(schema, "mysql")
+        self.addCleanup(conn.close)
+        for left, right, allowed in (
+            ("a", "b", False),
+            ("a", "c", False),
+            ("b", "c", False),
+            ("a", "e", False),
+            ("b", "h", False),
+            ("b", "j", False),
+            ("c", "1", False),
+            ("a", "d", True),
+            ("a", "f", True),
+            ("a", "h", True),
+            ("a", "1", True),
+            ("b", "g", True),
+            ("c", "c", True),
+        ):
+            with self.subTest(left=left, right=right):
+                finding = scan_sql_text(conn, f"SELECT {left} FROM p EXCEPT SELECT {right} FROM p", rules="rule11")[0]
+                self.assertEqual(finding.allowed, allowed, finding.reason)
 
     def test_chain_mixing_intersect_with_another_operator_is_blocked(self) -> None:
         # SQLite runs this from left to right; PostgreSQL and DuckDB run INTERSECT first and return 1 and 2.
@@ -216,6 +259,8 @@ class TestRule11SetOperations(unittest.TestCase):
     def test_except_that_lists_columns_is_not_a_set_operation(self) -> None:
         self.assertEqual(self.scan("SELECT * EXCEPT (x) FROM r"), [])
         self.assertEqual(self.scan("SELECT r.* EXCEPT (x) FROM r"), [])
+        # Here "*" is the name of a column.
+        self.assert_blocked('SELECT NULL AS "*" EXCEPT (SELECT NULL)', "cannot be verified")
 
     def test_distinct_keyword_after_the_operator(self) -> None:
         self.assert_allowed("SELECT k FROM r EXCEPT DISTINCT SELECT k FROM s")

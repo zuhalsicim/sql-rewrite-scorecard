@@ -3,7 +3,7 @@
 
 """Conservative MySQL/MariaDB DDL reader for mysqldump --no-data files.
 
-Only column nullability, primary keys and collations are retained. No input SQL is
+Only column nullability, types, primary keys and collations are retained. No input SQL is
 executed. Unrecognized ALTER TABLE statements invalidate their table rather than
 allowing a potentially unsafe rewrite from stale schema information.
 """
@@ -233,7 +233,7 @@ class MySQLSchema:
         collate = _collation(rest)
         if collate is None and _explicit_charset(rest):
             raise ValueError("unverified per-column charset collation")
-        table.columns[key] = Column(name, collation=collate)
+        table.columns[key] = Column(name, collation=collate, type_name=(None, _name(rest, 0)))
         if _not_null(rest):
             table.declared_not_null.add(key)
         table.check_not_null.update(_enforced_check_not_null(rest))
@@ -286,6 +286,7 @@ class MySQLSchema:
                         raise ValueError("duplicate renamed column")
                     column = changed.columns.pop(old)
                     column.name = new_name
+                    column.type_name = (None, _name(rest, 0))
                     # MODIFY/CHANGE replaces the column definition; missing NOT NULL means nullable.
                     collate = _collation(rest)
                     if collate is None and _explicit_charset(rest):
@@ -357,6 +358,7 @@ def load_mysql_schema(conn: sqlite3.Connection, sql: str) -> None:
             collate = column.collation
             if collate is not None:
                 conn.create_collation(collate, lambda a, b: (a > b) - (a < b))
-            pieces.append(_quote(column.name) + (f" COLLATE {_quote(collate)}" if collate else "")
+            declared = f" {_quote(column.type_name[1])}" if column.type_name else ""
+            pieces.append(_quote(column.name) + declared + (f" COLLATE {_quote(collate)}" if collate else "")
                           + (" NOT NULL" if column.not_null else ""))
         conn.execute(f"CREATE TABLE {_quote(table.name)} ({', '.join(pieces)})")

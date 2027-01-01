@@ -26,7 +26,7 @@ def split_compound(tokens: list[Token]) -> list[tuple[str, list[Token]]]:
             depth == 0
             and is_word(tokens, pos, "UNION", "INTERSECT", "EXCEPT")
             # SELECT * EXCEPT (x) leaves out a column.
-            and not (tokens[pos - 1][1] == "*" and is_punct(tokens, pos + 1, "("))
+            and not (tokens[pos - 1] == ("OTHER", "*") and is_punct(tokens, pos + 1, "("))
         ):
             if pos > start:
                 branches.append((operator, tokens[start:pos]))
