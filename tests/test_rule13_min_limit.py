@@ -381,5 +381,69 @@ class TestRule13MinLimit(unittest.TestCase):
                     else:
                         self.assertNotIn("missing column", findings[0].reason)
 
+    def test_unary_plus_sort_position(self) -> None:
+        """Rule 13 must check the column at the sort position for ORDER BY +N."""
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE t(x INT NOT NULL, y INT)")
+            conn.execute("INSERT INTO t VALUES (1, 4), (2, NULL)")
+
+            cases = (
+                # (query, allowed, col, theorem)
+                (
+                    "SELECT DISTINCT x, y AS value FROM t ORDER BY +2 LIMIT 1",
+                    False, "t.y", "rule13_unsound_nullable",
+                ),
+                (
+                    "SELECT DISTINCT x, y AS value FROM t ORDER BY +1 LIMIT 1",
+                    True, "t.x", "rule13_sound_not_null",
+                ),
+                # +2 NULLS LAST is safe even though y is nullable
+                (
+                    "SELECT DISTINCT x, y AS value FROM t ORDER BY +2 NULLS LAST LIMIT 1",
+                    True, "t.y", "rule13_sound_not_null",
+                ),
+                # Plain integer positions must also resolve
+                (
+                    "SELECT DISTINCT x, y AS value FROM t ORDER BY 2 LIMIT 1",
+                    False, "t.y", "rule13_unsound_nullable",
+                ),
+                (
+                    "SELECT DISTINCT x, y AS value FROM t ORDER BY 1 LIMIT 1",
+                    True, "t.x", "rule13_sound_not_null",
+                ),
+            )
+            for q, allowed, col, theorem in cases:
+                with self.subTest(query=q):
+                    findings = scan_sql_text(conn, q, rules="rule13")
+                    self.assertEqual(len(findings), 1)
+                    self.assertEqual(findings[0].allowed, allowed)
+                    self.assertEqual(findings[0].lean_theorem, theorem)
+                    self.assertEqual(findings[0].outer_column, col)
+
+    def test_sort_position_sqlite_oracle(self) -> None:
+        """SQLite must confirm +2 sorts NULL first, disagreeing with MIN(y)."""
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.executescript(
+                "CREATE TABLE t(x INT NOT NULL, y INT);"
+                "INSERT INTO t VALUES (1, 4), (2, NULL);"
+            )
+            # ORDER BY +2 LIMIT 1 returns NULL (sorts first); MIN(y) returns 4
+            self.assertEqual(
+                conn.execute(
+                    "SELECT DISTINCT x, y AS value FROM t ORDER BY +2 LIMIT 1"
+                ).fetchall(),
+                [(2, None)],
+            )
+            self.assertEqual(conn.execute("SELECT MIN(y) FROM t").fetchall(), [(4,)])
+            # ORDER BY +1 LIMIT 1 is consistent with MIN(x)
+            self.assertEqual(
+                conn.execute(
+                    "SELECT DISTINCT x, y AS value FROM t ORDER BY +1 LIMIT 1"
+                ).fetchall(),
+                [(1, 4)],
+            )
+            self.assertEqual(conn.execute("SELECT MIN(x) FROM t").fetchall(), [(1,)])
+
+
 if __name__ == "__main__":
     unittest.main()

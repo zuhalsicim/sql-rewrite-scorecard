@@ -101,6 +101,82 @@ def _parse_first_order_item(branch_tokens: list[Token]) -> tuple[list[Token], bo
         item = item[:-1]
     return unwrap_parens(item), is_asc, has_nulls_last
 
+def _parse_sort_position(expr_tokens: list[Token]) -> int | None:
+    """Return the 1-based sort position if expr_tokens is a plain or unary-plus integer, else None.
+
+    SQLite (and the SQL standard) treat bare positive integers and +N in ORDER BY
+    as column positions, not arithmetic constants.  +2 sorts by the second output
+    column, not the literal value 2, so it must not be treated as a non-null literal
+    before the column's nullability has been checked.
+
+    Returns None for negative numbers, zero, non-integer literals, and real
+    arithmetic expressions that just happen to start with '+'.
+    """
+    unwrapped = expr_tokens
+    has_unary_plus = len(unwrapped) == 2 and unwrapped[0] == ("OTHER", "+") and unwrapped[1][0] == "NUM"
+    is_plain_int = len(unwrapped) == 1 and unwrapped[0][0] == "NUM"
+    if not (is_plain_int or has_unary_plus):
+        return None
+    num_token = unwrapped[1 if has_unary_plus else 0]
+    val = num_token[1]
+    if "." in val:
+        return None
+    n = int(val)
+    return n if n >= 1 else None
+
+
+def _select_item_at_position(branch_tokens: list[Token], pos: int) -> list[Token] | None:
+    """Return the tokens for the pos-th SELECT output item (1-based), or None.
+
+    Scans the SELECT list between SELECT [DISTINCT|ALL] and the first FROM/clause
+    keyword at depth 0.
+    """
+    if not is_word(branch_tokens, 0, "SELECT"):
+        return None
+    start = 1
+    if is_word(branch_tokens, start, "DISTINCT", "ALL"):
+        start += 1
+    end = start
+    depth = 0
+    while end < len(branch_tokens):
+        if is_punct(branch_tokens, end, "("):
+            depth += 1
+        elif is_punct(branch_tokens, end, ")"):
+            depth -= 1
+        elif depth == 0 and (
+            is_from_clause(branch_tokens, end)
+            or is_word(branch_tokens, end, *CLAUSE_STOP_KEYWORDS)
+            or is_punct(branch_tokens, end, ";")
+        ):
+            break
+        end += 1
+    items = split_top_level_commas(branch_tokens[start:end])
+    if not items or pos < 1 or pos > len(items):
+        return None
+    item = list(items[pos - 1])
+    # Strip a trailing alias (AS name or implicit name).
+    kind_last = item[-1][0] if item else None
+    if (
+        len(item) >= 3
+        and is_word(item, len(item) - 2, "AS")
+        and kind_last in ("WORD", "IDENT", "STR")
+    ):
+        item = item[:-2]
+    elif (
+        len(item) >= 2
+        and kind_last in ("WORD", "IDENT", "STR")
+        and parse_bare_column_ref(item) is None
+        and not is_punct(item, len(item) - 2, ".")
+        and (kind_last != "WORD" or item[-1][1].upper() not in NON_ALIAS_KEYWORDS)
+        and (
+            item[-2][0] in ("WORD", "IDENT", "STR", "NUM")
+            or item[-2] == ("PUNCT", ")")
+        )
+    ):
+        item = item[:-1]
+    return unwrap_parens(item) if item else None
+
+
 def _resolve_order_alias(branch_tokens: list[Token], order_tokens: list[Token],) -> tuple[list[Token], bool]:
     """Resolve an unqualified ORDER BY alias, blocking uncertain bindings."""
     if len(order_tokens) != 1 or order_tokens[0][0] not in ("WORD", "IDENT"):
@@ -236,6 +312,37 @@ def check_rule13_min_limit(
             "to an unambiguous column.",
             "rule13_unsound_nullable",
         )
+
+    # Check whether the ORDER BY item is an integer sort position (plain N or +N).
+    # SQLite treats ORDER BY +2 as "sort by the second output column", not the
+    # literal 2.  Resolve the position to the actual SELECT item so that its
+    # nullability is checked instead of treating the number as a safe constant.
+    sort_pos = _parse_sort_position(expr_tokens)
+    if sort_pos is not None:
+        resolved_item = _select_item_at_position(branch_tokens, sort_pos)
+        if resolved_item is not None:
+            # Use the resolved expression for all downstream checks.
+            expr_tokens = resolved_item
+        else:
+            # Position is out of range or SELECT list unresolvable — block safely.
+            pos_label = format_tokens(expr_tokens)
+            return _rule13_finding(
+                source,
+                stmt_index,
+                line,
+                stmt_sql,
+                pos_label,
+                has_nulls_last,
+                (
+                    f"Allowed: ORDER BY {pos_label} ASC NULLS LAST places NULL values last."
+                    if has_nulls_last
+                    else (
+                        f"Blocked: ORDER BY {pos_label} ASC LIMIT 1 uses a sort position "
+                        "that could not be resolved to a verified NOT NULL column."
+                    )
+                ),
+                "rule13_sound_not_null" if has_nulls_last else "rule13_unsound_nullable",
+            )
 
     if is_nonnull_literal(expr_tokens, node, tables, columns):
         return []
