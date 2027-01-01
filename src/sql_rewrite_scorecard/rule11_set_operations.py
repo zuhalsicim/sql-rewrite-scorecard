@@ -21,6 +21,7 @@ from sql_rewrite_scorecard.subquery_sites import (
 )
 from sql_rewrite_scorecard.tokens import (
     FROM_STOP_KEYWORDS,
+    extract_clause_slices,
     find_matching_paren,
     format_tokens,
     is_from_clause,
@@ -31,6 +32,11 @@ from sql_rewrite_scorecard.tokens import (
 )
 
 REWRITES = {"EXCEPT": "NOT EXISTS", "INTERSECT": "EXISTS"}
+# Words that can stand before a parenthesis without being a function that aggregates.
+_NO_AGGREGATE = frozenset(
+    {"ALL", "AND", "AS", "BETWEEN", "BY", "CASE", "CAST", "DISTINCT", "ELSE", "EXISTS", "FILTER", "FROM", "IN", "LIKE"}
+    | {"NOT", "ON", "OR", "OVER", "SELECT", "THEN", "WHEN", "WHERE"}
+)
 
 
 @dataclass(frozen=True)
@@ -77,6 +83,30 @@ def _select_items(branch: list[Token]) -> list[list[Token]]:
     return split_top_level_commas(branch[start:end])
 
 
+def _may_aggregate_without_group_by(conn: sqlite3.Connection, branch: list[Token], items: list[list[Token]]) -> bool:
+    """Return True unless the branch is known to return no row when it reads none."""
+    if extract_clause_slices(branch, frozenset({"GROUP"})):
+        return False
+    if extract_clause_slices(branch, frozenset({"HAVING"})):
+        return True
+    # A function SQLite does not know may be an aggregate of another engine.
+    rows = conn.execute("SELECT name FROM pragma_function_list GROUP BY name HAVING MAX(type <> 's') = 0")
+    scalars = {str(row[0]).upper() for row in rows}
+    for item in items:
+        for pos, (kind, text) in enumerate(item):
+            if kind not in ("WORD", "IDENT") or not is_punct(item, pos + 1, "("):
+                continue
+            # CAST(x AS DECIMAL(10, 2)) names a type here.
+            if is_word(item, pos, *_NO_AGGREGATE) or text.upper() in scalars or (pos and is_word(item, pos - 1, "AS")):
+                continue
+            after = find_matching_paren(item, pos + 1) + 1
+            if is_word(item, after, "FILTER") and is_punct(item, after + 1, "("):
+                after = find_matching_paren(item, after + 1) + 1
+            if not is_word(item, after, "OVER"):
+                return True
+    return False
+
+
 def _column_kind(conn: sqlite3.Connection, table: str, column: str) -> str:
     """Group the text types and the number types. Any other type, such as DATE, only matches itself."""
     rows = conn.execute("SELECT type FROM pragma_table_info(?) WHERE lower(name) = ?", (table, column)).fetchall()
@@ -101,11 +131,15 @@ def _read_columns(
     columns: dict[str, dict[str, str]],
 ) -> list[_Column]:
     branch = unwrap_parens(tokens)
+    if branch and branch[-1] == ("OTHER", "*"):
+        # PostgreSQL: FROM r * also reads the tables that inherit from r, which have the same columns.
+        branch = branch[:-1]
     items = _select_items(branch)
     if not items:
         return []
     node = replace(analyze_query_tokens(branch, ctes).outer, enclosing=enclosing)
     total_row = node.total_row or has_total_row(branch)
+    one_row_for_no_input = _may_aggregate_without_group_by(conn, branch, items)
     filters = not_null_filtered_refs(branch)
 
     def value_kind(item: list[Token], target: str) -> str | None:
@@ -131,6 +165,9 @@ def _read_columns(
         if resolve_binding_scope(target, node) is not node:
             label = format_ref(target)
             return _Column(label, f"{label} belongs to an enclosing query, which this rule does not check")
+        if one_row_for_no_input:
+            label = format_ref(target)
+            return _Column(label, f"{label} is NULL if an aggregate without GROUP BY reads no rows", nullable=True)
         info = inspect_column_nullability(conn, target, node, tables, columns)
         if info.error is not None or info.resolved_key is None:
             return _Column(info.label, (info.error or "").removeprefix("Blocked: ").rstrip("."))

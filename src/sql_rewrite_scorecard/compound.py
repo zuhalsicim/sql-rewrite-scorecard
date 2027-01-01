@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from sql_rewrite_scorecard.models import Token
-from sql_rewrite_scorecard.tokens import is_punct, is_word
+from sql_rewrite_scorecard.tokens import is_from_clause, is_punct, is_word
 
 
 def split_compound(tokens: list[Token]) -> list[tuple[str, list[Token]]]:
@@ -15,6 +15,7 @@ def split_compound(tokens: list[Token]) -> list[tuple[str, list[Token]]]:
     operator = ""
     start = 0
     depth = 0
+    in_select_list = True
     pos = 0
     end = len(tokens)
     while pos < end:
@@ -25,8 +26,8 @@ def split_compound(tokens: list[Token]) -> list[tuple[str, list[Token]]]:
         elif (
             depth == 0
             and is_word(tokens, pos, "UNION", "INTERSECT", "EXCEPT")
-            # SELECT * EXCEPT (x) leaves out a column.
-            and not (tokens[pos - 1] == ("OTHER", "*") and is_punct(tokens, pos + 1, "("))
+            # SELECT * EXCEPT (x) leaves out a column. The * in FROM r * EXCEPT (...) belongs to the table.
+            and not (in_select_list and tokens[pos - 1] == ("OTHER", "*") and is_punct(tokens, pos + 1, "("))
         ):
             if pos > start:
                 branches.append((operator, tokens[start:pos]))
@@ -36,7 +37,10 @@ def split_compound(tokens: list[Token]) -> list[tuple[str, list[Token]]]:
                 operator += " ALL" if is_word(tokens, pos, "ALL") else ""
                 pos += 1
             start = pos
+            in_select_list = True
             continue
+        elif depth == 0 and is_from_clause(tokens, pos):
+            in_select_list = False
         pos += 1
     if start < end:
         branches.append((operator, tokens[start:end]))

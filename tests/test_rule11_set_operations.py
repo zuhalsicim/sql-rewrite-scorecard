@@ -133,6 +133,37 @@ class TestRule11SetOperations(unittest.TestCase):
                 findings = scan_sql_text(conn, sql, rules="rule11")
                 self.assertEqual([finding.allowed for finding in findings], [False])
 
+    def test_column_next_to_an_aggregate_without_group_by_is_blocked(self) -> None:
+        self.conn.execute("CREATE TABLE v (k INT NOT NULL, x INT);")
+        for operator, rewrite in (("EXCEPT", "NOT EXISTS"), ("INTERSECT", "EXISTS")):
+            for column in ("COUNT(*)", "COALESCE(SUM(x), 0)"):
+                with self.subTest(operator=operator, column=column):
+                    left, right = (f"SELECT k, {column} AS n FROM {table}" for table in ("r", "v"))
+                    derived = (
+                        f"SELECT DISTINCT k, n FROM ({left}) AS a WHERE {rewrite} "
+                        f"(SELECT 1 FROM ({right}) AS b WHERE b.k = a.k AND b.n = a.n)"
+                    )
+                    sql = f"{left} {operator} {right}"
+                    # Both tables are empty, and an aggregate still returns one row for them.
+                    self.assertNotEqual(fetch_rows(self.conn, sql), fetch_rows(self.conn, derived))
+                    self.assert_blocked(sql, "k is NULL if an aggregate without GROUP BY reads no rows")
+        self.assert_blocked("SELECT k FROM r HAVING COUNT(*) >= 0 EXCEPT SELECT k FROM u", "without GROUP BY")
+        self.assert_blocked("SELECT k, 1 FROM r EXCEPT SELECT k, COUNT(*) FROM u WHERE k > 1", "without GROUP BY")
+
+    def test_aggregates_that_add_no_null_are_allowed(self) -> None:
+        for columns in (
+            "COUNT(*)",
+            "1, COUNT(*)",
+            "COALESCE(k, 0), COUNT(*)",
+            "k, COALESCE(ABS(x), 0)",
+            "k, COALESCE(CAST(x AS DECIMAL(10, 2)), 0)",
+            "k, COALESCE(SUM(x) OVER (), 0)",
+            "k, COALESCE(SUM(x) FILTER (WHERE x > 1) OVER (), 0)",
+        ):
+            with self.subTest(columns=columns):
+                self.assert_allowed(f"SELECT {columns} FROM r EXCEPT SELECT {columns} FROM r")
+        self.assert_allowed("SELECT k, COUNT(*) FROM r GROUP BY k EXCEPT SELECT k, COUNT(*) FROM u GROUP BY k")
+
     def test_columns_are_compared_by_position(self) -> None:
         finding = self.assert_allowed("SELECT k, 1 FROM r EXCEPT SELECT k, k FROM s")
         self.assertEqual((finding.outer_column, finding.inner_column), ("r.k, 1", "s.k, s.k"))
@@ -278,6 +309,16 @@ class TestRule11SetOperations(unittest.TestCase):
         self.assertEqual(self.scan("SELECT r.* EXCEPT (x) FROM r"), [])
         # Here "*" is the name of a column.
         self.assert_blocked('SELECT NULL AS "*" EXCEPT (SELECT NULL)', "cannot be verified")
+
+    def test_star_after_a_table_name_does_not_hide_the_operator(self) -> None:
+        # PostgreSQL: FROM r * also reads the tables that inherit from r.
+        for operator in ("EXCEPT", "INTERSECT"):
+            with self.subTest(operator=operator):
+                self.assert_blocked(f"SELECT x FROM r * {operator} (SELECT y FROM s)", "r.x is nullable")
+                self.assert_allowed(f"SELECT k FROM r * {operator} (SELECT k FROM s *)")
+        self.assertEqual(self.scan("SELECT k, r.* EXCEPT (x) FROM r"), [])
+        self.assertEqual(len(self.scan("SELECT * EXCEPT (x) FROM r * EXCEPT (SELECT k FROM s)")), 1)
+        self.assertEqual(len(self.scan("SELECT k FROM s EXCEPT SELECT * EXCEPT (x) FROM r")), 1)
 
     def test_distinct_keyword_after_the_operator(self) -> None:
         self.assert_allowed("SELECT k FROM r EXCEPT DISTINCT SELECT k FROM s")
