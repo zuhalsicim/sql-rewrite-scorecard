@@ -30,6 +30,19 @@ class TestShadowedNames(unittest.TestCase):
     def allowed(self, query: str) -> list[bool]:
         return [f.allowed for f in scan_sql_text(self.conn, query)]
 
+    def test_temp_table_shadows_not_null_column(self) -> None:
+        self.conn.execute("CREATE TEMP TABLE orders(id INT)")
+        self.conn.execute("INSERT INTO orders VALUES (NULL), (2)")
+        self.assertEqual(fetch_rows(self.conn, "SELECT COUNT(id), COUNT(*) FROM orders"), [(1, 2)])
+        self.assertEqual(self.allowed("SELECT COUNT(id) FROM orders"), [False])
+        self.conn.execute("DROP TABLE temp.orders")
+        self.assertEqual(self.allowed("SELECT COUNT(id) FROM orders"), [True])
+
+    def test_temp_view_shadows_not_null_column(self) -> None:
+        self.conn.execute("CREATE TEMP VIEW orders AS SELECT id FROM loose")
+        self.assertEqual(fetch_rows(self.conn, "SELECT COUNT(id), COUNT(*) FROM orders"), [(1, 2)])
+        self.assertEqual(self.allowed("SELECT COUNT(id) FROM orders"), [False])
+
     def test_table_named_pragma_table_xinfo(self) -> None:
         self.conn.execute("CREATE TABLE pragma_table_xinfo(id INT)")
         self.conn.execute("CREATE TABLE v(x INT, y INT AS (1) NOT NULL)")

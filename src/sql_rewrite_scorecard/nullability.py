@@ -43,8 +43,9 @@ def validate_identifiers(table: str, column: str) -> None:
 
 def _visible_columns(conn: sqlite3.Connection, table: str) -> list[tuple[str, int]]:
     # A user table named pragma_table_xinfo shadows the table-valued function.
+    # Leave the schema unqualified so TEMP objects take precedence over main.
     quoted = table.replace('"', '""')
-    rows = conn.execute(f'PRAGMA main.table_xinfo("{quoted}")')
+    rows = conn.execute(f'PRAGMA table_xinfo("{quoted}")')
     return [(str(row[1]), int(row[3])) for row in rows if row[6] != 1]
 
 
