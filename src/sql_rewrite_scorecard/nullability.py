@@ -41,13 +41,19 @@ def validate_identifiers(table: str, column: str) -> None:
         raise ValueError(f"Invalid identifier {table}.{column}")
 
 
+def _visible_columns(conn: sqlite3.Connection, table: str) -> list[tuple[str, int]]:
+    # A user table named pragma_table_xinfo shadows the table-valued function.
+    quoted = table.replace('"', '""')
+    rows = conn.execute(f'PRAGMA main.table_xinfo("{quoted}")')
+    return [(str(row[1]), int(row[3])) for row in rows if row[6] != 1]
+
+
 def notnull_flag(conn: sqlite3.Connection, table: str, column: str) -> int | None:
     validate_identifiers(table, column)
-    rows = conn.execute('SELECT name, "notnull" FROM pragma_table_xinfo(?) WHERE hidden != 1', (table,)).fetchall()
     target = sqlite_name_key(column)
-    for name, notnull in rows:
-        if sqlite_name_key(str(name)) == target:
-            if int(notnull):
+    for name, notnull in _visible_columns(conn, table):
+        if sqlite_name_key(name) == target:
+            if notnull:
                 return 1
             return 1 if _sqlite_check_forbids_null(conn, table, column) else 0
     return None
@@ -131,10 +137,7 @@ def load_schema_catalog(
         table_key = sqlite_name_key(table_name)
         tables[table_key] = table_name
         col_map: dict[str, str] = {}
-        # Include generated columns (2 and 3), but keep virtual-table hidden columns out.
-        query = "SELECT name FROM pragma_table_xinfo(?) WHERE hidden != 1"
-        for col_row in conn.execute(query, (table_name,)):
-            col_name = str(col_row[0])
+        for col_name, _ in _visible_columns(conn, table_name):
             col_map[sqlite_name_key(col_name)] = col_name
         columns[table_key] = col_map
     return tables, columns

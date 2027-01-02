@@ -30,6 +30,16 @@ class TestShadowedNames(unittest.TestCase):
     def allowed(self, query: str) -> list[bool]:
         return [f.allowed for f in scan_sql_text(self.conn, query)]
 
+    def test_table_named_pragma_table_xinfo(self) -> None:
+        self.conn.execute("CREATE TABLE pragma_table_xinfo(id INT)")
+        self.conn.execute("CREATE TABLE v(x INT, y INT AS (1) NOT NULL)")
+        self.conn.execute('CREATE TABLE "a""b"(x INT)')
+        _, columns = load_schema_catalog(self.conn)
+        self.assertEqual(columns['a"b'], {"x": "x"})
+        self.assertEqual(columns["v"], {"x": "x", "y": "y"})
+        self.assertEqual(notnull_flag(self.conn, "v", "y"), 1)
+        self.assertEqual(self.allowed("SELECT COUNT(y) FROM v"), [True])
+
     def test_generated_columns_shadow_boolean_literals(self) -> None:
         for storage in ("VIRTUAL", "STORED"):
             with self.subTest(storage=storage):
