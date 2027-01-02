@@ -30,6 +30,27 @@ class OrderPositionTests(unittest.TestCase):
                 finding, = scan_sql_text(conn, sql, rules="rule13")
                 self.assertFalse(finding.allowed)
 
+                safe = sql.replace("1 LIMIT", "1 NULLS LAST LIMIT")
+                finding, = scan_sql_text(conn, safe, rules="rule13")
+                self.assertTrue(finding.allowed)
+
+    def test_grouping_totals_can_introduce_nulls(self):
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE t(y INT NOT NULL)")
+            for group in ("ROLLUP(y)", "CUBE(y)", "GROUPING SETS ((y), ())", "y WITH ROLLUP", "y"):
+                for order in ("1 NULLS FIRST", "1", "1 NULLS LAST"):
+                    with self.subTest(group=group, order=order):
+                        sql = f"SELECT y FROM t WHERE y IS NOT NULL GROUP BY {group} ORDER BY {order} LIMIT 1"
+                        finding, = scan_sql_text(conn, sql, rules="rule13")
+                        self.assertEqual(finding.allowed, group == "y" or order == "1 NULLS LAST")
+
+    def test_nested_grouping_does_not_affect_outer_position(self):
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE t(y INT NOT NULL)")
+            sql = "SELECT y FROM t WHERE EXISTS (SELECT y FROM t GROUP BY ROLLUP(y)) ORDER BY 1 LIMIT 1"
+            finding, = scan_sql_text(conn, sql, rules="rule13")
+            self.assertTrue(finding.allowed)
+
     def test_compound_position_cannot_rely_on_last_branch(self):
         with closing(sqlite3.connect(":memory:")) as conn:
             conn.executescript("""
@@ -46,3 +67,9 @@ class OrderPositionTests(unittest.TestCase):
                     self.assertEqual(conn.execute(f"SELECT MIN(y) FROM ({rows})").fetchone()[0], 3)
                     finding, = scan_sql_text(conn, sql, rules="rule13")
                     self.assertFalse(finding.allowed)
+
+                    safe = f"{rows} ORDER BY 1 ASC NULLS LAST LIMIT 1"
+                    minimum = conn.execute(f"SELECT MIN(y) FROM ({rows})").fetchone()
+                    self.assertEqual(conn.execute(safe).fetchone(), minimum)
+                    finding, = scan_sql_text(conn, safe, rules="rule13")
+                    self.assertTrue(finding.allowed)

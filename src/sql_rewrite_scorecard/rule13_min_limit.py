@@ -17,7 +17,7 @@ from sql_rewrite_scorecard.nullability import (
     resolve_column_ref,
 )
 from sql_rewrite_scorecard.sqlite_names import sqlite_name_key
-from sql_rewrite_scorecard.subquery_sites import is_ref_filtered_not_null, not_null_filtered_refs
+from sql_rewrite_scorecard.subquery_sites import has_total_row, is_ref_filtered_not_null, not_null_filtered_refs
 from sql_rewrite_scorecard.tokens import (
     CLAUSE_STOP_KEYWORDS,
     NON_ALIAS_KEYWORDS,
@@ -235,8 +235,16 @@ def check_rule13_min_limit(
     if not is_asc or not expr_tokens:
         return []
 
+    positional = len(expr_tokens) == 1 and expr_tokens[0][0] == "NUM" and expr_tokens[0][1].isdecimal()
+    if positional and has_nulls_last:
+        return _rule13_finding(
+            source, stmt_index, line, stmt_sql, format_tokens(expr_tokens), True,
+            "Allowed: ASC NULLS LAST places NULL values last regardless of the projected column.",
+            "rule13_sound_not_null",
+        )
+
     # The final SELECT alone cannot establish nullability across the compound result.
-    if compound and len(expr_tokens) == 1 and expr_tokens[0][0] == "NUM" and expr_tokens[0][1].isdecimal():
+    if compound and positional:
         return _rule13_finding(
             source, stmt_index, line, stmt_sql, format_tokens(expr_tokens), False,
             "Blocked: ORDER BY position has not been verified across all compound branches.",
@@ -314,6 +322,9 @@ def check_rule13_min_limit(
     elif has_nulls_last:
         allowed, theorem = True, "rule13_sound_not_null"
         reason = f"Allowed: ORDER BY {info.label} ASC NULLS LAST places NULL values last, matching MIN({info.label})."
+    elif has_total_row(branch_tokens):
+        allowed, theorem = False, "rule13_unsound_nullable"
+        reason = f"Blocked: ROLLUP, CUBE or GROUPING SETS can introduce NULL for {info.label} after WHERE."
     elif filtered_not_null:
         allowed, theorem = True, "rule13_sound_not_null"
         reason = (
