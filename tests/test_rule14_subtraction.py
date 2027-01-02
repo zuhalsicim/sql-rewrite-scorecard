@@ -41,6 +41,38 @@ class TestRule14Subtraction(unittest.TestCase):
         self.assertIn("t.b is nullable", blocked[0].reason)
         self.assertIn("SUM(t.a) - SUM(t.b)", blocked[0].reason)
 
+    def test_where_not_null_filter_allows_nullable_subtraction(self) -> None:
+        findings = scan_sql_text(
+            self.conn,
+            "SELECT SUM(a - b) FROM t WHERE b IS NOT NULL",
+            rules="rule14",
+        )
+        self.assertEqual(len(findings), 1)
+        self.assertTrue(findings[0].allowed)
+
+    def test_or_after_unquoted_window_filter_blocks_nullable_subtraction(self) -> None:
+        self.conn.executescript(
+            '''
+            CREATE TABLE window_case (x INT, y INT NOT NULL, "window" INT);
+            INSERT INTO window_case VALUES (NULL, 11, 1), (3, 2, 1);
+            '''
+        )
+        sql = (
+            "SELECT SUM(x-y), SUM(x)-SUM(y) FROM window_case "
+            "WHERE x IS NOT NULL AND window = 1 OR y = 11"
+        )
+        findings = scan_sql_text(self.conn, sql, rules="rule14")
+        self.assertEqual(len(findings), 1)
+        self.assertFalse(findings[0].allowed)
+
+        allowed = scan_sql_text(
+            self.conn,
+            "SELECT SUM(x-y) FROM window_case WHERE x IS NOT NULL AND y > 0",
+            rules="rule14",
+        )
+        self.assertEqual(len(allowed), 1)
+        self.assertTrue(allowed[0].allowed)
+
     def test_not_null_subtraction_and_mixed_operations_allowed(self) -> None:
         self.conn.execute("INSERT INTO t (a, b, c, d) VALUES (10, 1, 2, 3), (5, NULL, 4, 6)")
         self.assertEqual(self.conn.execute("SELECT SUM(a - c + d) FROM t").fetchall(), [(18,)])
