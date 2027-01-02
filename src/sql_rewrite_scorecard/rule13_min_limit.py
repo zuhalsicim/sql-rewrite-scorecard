@@ -222,6 +222,7 @@ def check_rule13_min_limit(
     stmt_index: int,
     line: int,
     stmt_sql: str,
+    compound: bool = False,
 ) -> list[QueryFinding]:
     """Check Rule 13: ORDER BY x ASC LIMIT 1 / FETCH FIRST 1 ROW ONLY vs MIN(x)."""
     if not _has_limit_one(branch_tokens):
@@ -233,6 +234,14 @@ def check_rule13_min_limit(
 
     if not is_asc or not expr_tokens:
         return []
+
+    # The final SELECT alone cannot establish nullability across the compound result.
+    if compound and len(expr_tokens) == 1 and expr_tokens[0][0] == "NUM" and expr_tokens[0][1].isdecimal():
+        return _rule13_finding(
+            source, stmt_index, line, stmt_sql, format_tokens(expr_tokens), False,
+            "Blocked: ORDER BY position has not been verified across all compound branches.",
+            "rule13_unsound_nullable",
+        )
 
     expr_tokens, unresolved_alias = _resolve_order_alias(
         branch_tokens, expr_tokens

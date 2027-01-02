@@ -29,3 +29,20 @@ class OrderPositionTests(unittest.TestCase):
                 sql = f"SELECT {projection} FROM t ORDER BY 1 LIMIT 1"
                 finding, = scan_sql_text(conn, sql, rules="rule13")
                 self.assertFalse(finding.allowed)
+
+    def test_compound_position_cannot_rely_on_last_branch(self):
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.executescript("""
+                CREATE TABLE t(y INT);
+                CREATE TABLE n(y INT NOT NULL);
+                INSERT INTO t VALUES (NULL), (4);
+                INSERT INTO n VALUES (3);
+            """)
+            for first, last in (("t", "n"), ("n", "t")):
+                with self.subTest(first=first):
+                    rows = f"SELECT y FROM {first} UNION ALL SELECT y FROM {last}"
+                    sql = f"{rows} ORDER BY 1 LIMIT 1"
+                    self.assertIsNone(conn.execute(sql).fetchone()[0])
+                    self.assertEqual(conn.execute(f"SELECT MIN(y) FROM ({rows})").fetchone()[0], 3)
+                    finding, = scan_sql_text(conn, sql, rules="rule13")
+                    self.assertFalse(finding.allowed)
