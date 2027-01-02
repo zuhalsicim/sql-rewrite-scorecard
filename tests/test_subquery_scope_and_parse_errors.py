@@ -29,6 +29,15 @@ class TestSubqueryScopeAndParseErrors(unittest.TestCase):
     def tearDown(self) -> None:
         self.conn.close()
 
+    def test_grouped_avg_inside_window_can_truncate(self) -> None:
+        self.conn.execute("INSERT INTO orders(id, user_id) VALUES (1, 1), (2, 1), (3, 2)")
+        sql = "SELECT AVG(COALESCE(AVG(id),0)) OVER () FROM orders GROUP BY user_id"
+        rewritten = sql.replace("AVG(id)", "SUM(id) / COUNT(*)")
+        self.assertEqual(self.conn.execute(sql).fetchall(), [(2.25,), (2.25,)])
+        self.assertEqual(self.conn.execute(rewritten).fetchall(), [(2.0,), (2.0,)])
+        findings = scan_sql_text(self.conn, sql, rules="rule12")
+        self.assertEqual([f.allowed for f in findings if f.outer_column == "orders.id"], [False])
+
     def test_window_aggregate_visits_inner_count_and_avg(self) -> None:
         self.conn.execute("INSERT INTO orders VALUES (1, 1, NULL), (2, 1, 6), (3, 2, 10)")
         cases = (

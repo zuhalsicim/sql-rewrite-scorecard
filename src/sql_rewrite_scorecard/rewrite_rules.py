@@ -403,6 +403,7 @@ def check_rule12_avg(
     """Check Rule 12: AVG(col) equivalence to SUM(col) / COUNT(*) on nullable or outer-joined columns."""
     findings: list[QueryFinding] = []
     idx = 0
+    avg_end = 0
     end = len(branch_tokens)
     while idx < end:
         if is_punct(branch_tokens, idx, "("):
@@ -411,7 +412,9 @@ def check_rule12_avg(
                 idx = close_idx + 1
                 continue
         if is_function_call(branch_tokens, idx, "AVG"):
+            nested_avg = idx < avg_end
             close_idx = find_matching_paren(branch_tokens, idx + 1)
+            avg_end = max(avg_end, close_idx)
             arg_tokens = branch_tokens[idx + 2 : close_idx]
             # A window call can contain a grouped aggregate in the same scope.
             idx += 1
@@ -486,6 +489,12 @@ def check_rule12_avg(
                 reason = (
                     f"Blocked: {info.label} can be null-extended by an outer join; "
                     f"AVG({info.label}) skips unmatched NULL rows while SUM({info.label}) / COUNT(*) counts them."
+                )
+            elif nested_avg:
+                allowed, theorem = False, "rule12_unsound_nullable"
+                reason = (
+                    f"Blocked: SUM({info.label}) / COUNT(*) can truncate a grouped average "
+                    "before the outer AVG runs."
                 )
             else:
                 allowed, theorem = True, "rule12_sound_not_null"
