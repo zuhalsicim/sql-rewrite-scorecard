@@ -16,7 +16,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from sql_rewrite_scorecard.models import Token
-from sql_rewrite_scorecard.postgres_domains import Domains, _check_forbids_null
+from sql_rewrite_scorecard.postgres_domains import Domains, _check_forbids_null, read_column_type
 from sql_rewrite_scorecard.tokens import (
     find_matching_paren,
     is_punct,
@@ -68,6 +68,7 @@ class Table:
     def set_not_null(self, key: str, constraint: str | None = None) -> None:
         if key in self.columns:
             self.columns[key].not_null = True
+            self.columns[key].domain_not_null = False
             if constraint is not None:
                 self.constraint_names.add(constraint)
                 recorded = self.not_null_names.get(constraint)
@@ -86,8 +87,13 @@ class Table:
     def copy_columns(self, parent: Table) -> None:
         self.readable = self.readable and parent.readable
         for key, col in parent.columns.items():
-            mine = self.columns.setdefault(key, Column(col.name, collation=col.collation))
-            mine.not_null = mine.not_null or col.not_null
+            mine = self.columns.setdefault(key, Column(col.name, collation=col.collation, type_name=col.type_name))
+            if col.not_null:
+                if not mine.not_null:
+                    mine.not_null = True
+                    mine.domain_not_null = col.domain_not_null
+                elif not col.domain_not_null:
+                    mine.domain_not_null = False
 
 
 def _plain_text(sql: str) -> str:
@@ -280,8 +286,8 @@ class PostgresSchema:
         rest = tokens[1:]
         column = table.columns.setdefault(key, Column(key, collation=_read_collation(rest)))
         if rest:
-            column.type_name = _read_name(rest, 0)[:2]
-            if self.domains.forbids(*column.type_name):
+            column.type_name = read_column_type(rest)
+            if column.type_name is not None and self.domains.forbids(*column.type_name):
                 table.set_not_null(key)
                 column.domain_not_null = True
         if rest and rest[0][0] == "WORD" and rest[0][1].upper() in SERIAL_TYPES:
@@ -306,7 +312,9 @@ class PostgresSchema:
                 table.set_not_null(key, _name(rest[idx - 1]) if named else None)
                 column.domain_not_null = False  # the column's own NOT NULL outlives ALTER DOMAIN DROP NOT NULL
 
-    def _add_constraint(self, table: Table, tokens: list[Token]) -> None:
+    def _add_constraint(
+        self, table: Table, tokens: list[Token], children: list[Table] = ()  # type: ignore[assignment]
+    ) -> None:
         constraint = None
         if is_word(tokens, 0, "CONSTRAINT") and _is_name(tokens, 1):
             constraint = _name(tokens[1])
@@ -314,20 +322,18 @@ class PostgresSchema:
         if constraint is not None:
             table.constraint_names.add(constraint)
         if is_word(tokens, 0, "CHECK"):
-            self._read_check(table, tokens, 0, constraint)
+            self._read_check(table, tokens, 0, constraint, children=children)
         elif is_word(tokens, 0, "PRIMARY") and is_punct(tokens, 2, "("):
             for item in split_top_level_commas(tokens[3 : find_matching_paren(tokens, 2)]):
-                table.set_not_null(_name(item[0]))
-        elif is_word(tokens, 0, "NOT") and is_word(tokens, 1, "NULL") and _is_name(tokens, 2):
-            # NOT VALID leaves old rows unchecked and NO INHERIT leaves out the inheriting tables.
-            if len(tokens) == 3:
-                key = _name(tokens[2])
-                table.set_not_null(key, constraint)
-                if key in table.columns:
-                    table.columns[key].domain_not_null = False
+                for member in (table, *children):
+                    member.set_not_null(_name(item[0]))
+        elif is_word(tokens, 0, "NOT") and is_word(tokens, 1, "NULL") and _is_name(tokens, 2) and len(tokens) == 3:
+            for member in (table, *children):
+                member.set_not_null(_name(tokens[2]), constraint)
 
     def _read_check(
-        self, table: Table, tokens: list[Token], idx: int, constraint: str | None, column: str | None = None
+        self, table: Table, tokens: list[Token], idx: int, constraint: str | None,
+        column: str | None = None, children: list[Table] = (),  # type: ignore[assignment]
     ) -> None:
         """Read CHECK (expr) at idx and mark the columns expr forbids to be NULL.
 
@@ -357,10 +363,14 @@ class PostgresSchema:
         table.constraint_names.add(constraint)
         if not ignored:
             for key in _check_forbids_null(tokens[idx + 2 : close]):
-                table.set_not_null(key, constraint)
+                for member in (table, *children):
+                    member.set_not_null(key, constraint)
 
     def _alter_table(self, tokens: list[Token], idx: int) -> None:
-        idx = _skip(tokens, _skip(tokens, idx, "IF", "EXISTS"), "ONLY")
+        idx = _skip(tokens, idx, "IF", "EXISTS")
+        only = is_word(tokens, idx, "ONLY")
+        if only:
+            idx += 1
         if is_word(tokens, idx, "ALL"):
             return  # ALTER TABLE ALL IN TABLESPACE
         schema, name, idx = _read_name(tokens, idx)
@@ -370,15 +380,15 @@ class PostgresSchema:
         if is_punct(tokens, idx, "*") or (idx < len(tokens) and tokens[idx] == ("OTHER", "*")):
             idx += 1
         for action in split_top_level_commas(tokens[idx:]):
-            self._alter_action(table, action)
+            self._alter_action(table, action, only=only)
 
-    def _alter_action(self, table: Table, action: list[Token]) -> None:
+    def _alter_action(self, table: Table, action: list[Token], *, only: bool = False) -> None:
         # Inheriting tables follow every change that adds, drops or renames a column or takes NOT NULL away.
         family = table.family()
         if is_word(action, 0, "ADD"):
             idx = _skip(action, _skip(action, 1, "COLUMN"), "IF", "NOT", "EXISTS")
             if is_word(action, 1, *TABLE_CONSTRAINTS):
-                self._add_constraint(table, action[1:])
+                self._add_constraint(table, action[1:], () if only else family[1:])  # type: ignore[arg-type]
             elif _is_name(action, idx) and _name(action[idx]) not in table.columns:
                 self._add_column(table, action[idx:])
                 for child in family[1:]:
@@ -393,7 +403,7 @@ class PostgresSchema:
             if any(is_word(action, idx, "INHERIT") for idx in range(3, len(action))):
                 self._drop_constraint(table, [table], _name(action[2]))
         elif is_word(action, 0, "ALTER"):
-            self._alter_column(table, family, action[_skip(action, 1, "COLUMN") :])
+            self._alter_column([table] if only else family, action[_skip(action, 1, "COLUMN") :])
         elif is_word(action, 0, "RENAME"):
             self._rename(table, family, action[1:])
         elif is_word(action, 0, "SET") and is_word(action, 1, "SCHEMA"):
@@ -405,22 +415,29 @@ class PostgresSchema:
                 parent, child = (other, table) if is_word(action, 0, "INHERIT") else (table, other)
                 parent.children.append(child)
 
-    def _alter_column(self, table: Table, family: list[Table], action: list[Token]) -> None:
+    def _alter_column(self, targets: list[Table], action: list[Token]) -> None:
         key = _name(action[0])
         if is_word(action, 1, "SET") and is_word(action, 2, "NOT") and is_word(action, 3, "NULL"):
-            table.set_not_null(key)
+            for member in targets:
+                member.set_not_null(key)
         elif is_word(action, 1, "DROP") and is_word(action, 2, "NOT") and is_word(action, 3, "NULL"):
-            self._allow_null(family, key)
-        elif is_word(action, 1, "TYPE") or (is_word(action, 1, "SET") and is_word(action, 2, "DATA")):
-            for member in family:
+            self._allow_null(targets, key)
+        elif is_word(action, 1, "TYPE") or (
+            is_word(action, 1, "SET") and is_word(action, 2, "DATA") and is_word(action, 3, "TYPE")
+        ):
+            type_tokens = action[4:] if is_word(action, 1, "SET") else action[2:]
+            type_name = read_column_type(type_tokens)
+            collation = _read_collation(type_tokens)
+            for member in targets:
                 if key in member.columns:
-                    member.columns[key].collation = _read_collation(action[2:])
+                    self.domains.set_column_type(member.columns[key], type_name, collation)
 
     def _allow_null(self, family: list[Table], key: str | None) -> None:
         for member in family:
             for name, column in member.columns.items():
                 if key is None or name == key:
                     column.not_null = False
+                    column.domain_not_null = False
 
     def _drop_constraint(self, _table: Table, family: list[Table], constraint: str) -> None:
         # Since version 18 NOT NULL has a generated name such as orders_id_not_null. It can be shortened
