@@ -161,6 +161,52 @@ class TestRule14Addition(unittest.TestCase):
                 self.assertEqual([f.allowed for f in findings], [allowed])
                 self.assertIn(f"SUM({table}.a) + SUM({table}.b)", findings[0].reason)
 
+    def test_window_sum_is_blocked_when_grouping_sets_add_nulls(self) -> None:
+        self.conn.executescript(
+            "CREATE TABLE window_rollup (x INT, y INT NOT NULL);"
+            "INSERT INTO window_rollup VALUES (3, 2), (NULL, 11);"
+        )
+        for grouping in (
+            "ROLLUP (x, y)",
+            "CUBE (x, y)",
+            "GROUPING SETS ((x, y), (x), ())",
+        ):
+            for operator in ("+", "-"):
+                with self.subTest(grouping=grouping, operator=operator):
+                    sql = (
+                        "SELECT SUM(x " + operator + " y) OVER (), "
+                        "SUM(x) OVER () " + operator + " SUM(y) OVER () "
+                        "FROM window_rollup WHERE x IS NOT NULL GROUP BY " + grouping
+                    )
+                    findings = scan_sql_text(self.conn, sql, rules="rule14")
+                    self.assertEqual(len(findings), 1)
+                    self.assertFalse(findings[0].allowed)
+                    self.assertIn("can add NULLs before the window SUM", findings[0].reason)
+
+        ordinary = scan_sql_text(
+            self.conn,
+            "SELECT SUM(x + y) OVER () FROM window_rollup "
+            "WHERE x IS NOT NULL GROUP BY x, y",
+            rules="rule14",
+        )
+        self.assertEqual(len(ordinary), 1)
+        self.assertTrue(ordinary[0].allowed)
+
+    def test_filtered_window_sum_is_blocked_when_rollup_adds_nulls(self) -> None:
+        self.conn.execute("CREATE TABLE filtered_rollup (x INT, y INT NOT NULL)")
+        for operator in ("+", "-"):
+            with self.subTest(operator=operator):
+                sql = (
+                    "SELECT SUM(x " + operator + " y) FILTER (WHERE 1 = 1) OVER (), "
+                    "SUM(x) FILTER (WHERE 1 = 1) OVER () " + operator + " "
+                    "SUM(y) FILTER (WHERE 1 = 1) OVER () FROM filtered_rollup "
+                    "WHERE x IS NOT NULL GROUP BY ROLLUP (x, y)"
+                )
+                findings = scan_sql_text(self.conn, sql, rules="rule14")
+                self.assertEqual(len(findings), 1)
+                self.assertFalse(findings[0].allowed)
+                self.assertIn("can add NULLs before the window SUM", findings[0].reason)
+
     def test_end_column_does_not_close_a_case_expression(self) -> None:
         self.conn.execute("CREATE TABLE periods (end INT NOT NULL, offset_days INT)")
         for column in ("end", "(periods.end)"):

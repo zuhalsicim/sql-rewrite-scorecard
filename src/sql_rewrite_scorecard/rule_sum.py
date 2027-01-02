@@ -17,7 +17,7 @@ from sql_rewrite_scorecard.nullability import (
     resolve_binding_scope,
     resolve_column_ref,
 )
-from sql_rewrite_scorecard.subquery_sites import is_ref_filtered_not_null, not_null_filtered_refs
+from sql_rewrite_scorecard.subquery_sites import has_total_row, is_ref_filtered_not_null, not_null_filtered_refs
 from sql_rewrite_scorecard.tokens import (
     find_matching_paren,
     format_tokens,
@@ -123,7 +123,7 @@ def _judge(
     return labels, problem
 
 
-def _iter_sum_arg_slices(branch_tokens: list[Token]) -> Iterator[list[Token]]:
+def _iter_sum_arg_slices(branch_tokens: list[Token]) -> Iterator[tuple[list[Token], bool]]:
     """Visit all SUM calls in this scope, including those nested in window aggregates."""
     pos = 0
     while pos < len(branch_tokens):
@@ -134,7 +134,10 @@ def _iter_sum_arg_slices(branch_tokens: list[Token]) -> Iterator[list[Token]]:
                 pos = close + 1
                 continue
             if is_function_call(branch_tokens, pos - 1, "SUM"):
-                yield inner
+                suffix = close + 1
+                if is_word(branch_tokens, suffix, "FILTER") and is_punct(branch_tokens, suffix + 1, "("):
+                    suffix = find_matching_paren(branch_tokens, suffix + 1) + 1
+                yield inner, is_word(branch_tokens, suffix, "OVER")
         pos += 1
 
 
@@ -153,7 +156,8 @@ def check_rule14_sum_of_addition(
     """Check Rule 14: SUM(a + b) / SUM(a - b) equivalence to SUM(a) +/- SUM(b)."""
     findings: list[QueryFinding] = []
     filtered_refs = not_null_filtered_refs(branch_tokens)
-    for arg_tokens in _iter_sum_arg_slices(branch_tokens):
+    grouping_can_add_nulls = has_total_row(branch_tokens)
+    for arg_tokens, is_window_sum in _iter_sum_arg_slices(branch_tokens):
         if is_word(arg_tokens, 0, "DISTINCT"):
             continue
         if is_word(arg_tokens, 0, "ALL"):
@@ -164,6 +168,8 @@ def check_rule14_sum_of_addition(
         if len(terms) < 2 or all(is_nonnull_literal(term, node, tables, columns) for term in terms):
             continue
         labels, problem = _judge(conn, terms, node, tables, columns, filtered_refs)
+        if grouping_can_add_nulls and is_window_sum:
+            problem = problem or "ROLLUP, CUBE or GROUPING SETS can add NULLs before the window SUM"
         expr, split = _format_signed_terms(signs, labels)
         if problem is None:
             reason = f"Allowed: every term of SUM({expr}) is NOT NULL; it equals {split}."
