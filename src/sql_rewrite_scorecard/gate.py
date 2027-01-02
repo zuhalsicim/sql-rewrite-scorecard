@@ -93,7 +93,8 @@ def _scan_block_extra_rules(
             )
         )
 
-    for branch in split_compound_branches(unwrapped[pos:]):
+    branches = split_compound_branches(unwrapped[pos:])
+    for branch in branches:
         branch_unwrapped = unwrap_parens(branch)
         if is_word(branch_unwrapped, 0, "WITH"):
             findings.extend(
@@ -171,7 +172,11 @@ def _scan_block_extra_rules(
         if "rule12" in active_rules:
             findings.extend(check_rule12_avg(conn, branch_unwrapped, scope, tables, columns, **ctx))
         if "rule13" in active_rules:
-            findings.extend(check_rule13_min_limit(conn, branch_unwrapped, scope, tables, columns, **ctx))
+            findings.extend(
+                check_rule13_min_limit(
+                    conn, branch_unwrapped, scope, tables, columns, compound=len(branches) > 1, **ctx
+                )
+            )
         if "rule14" in active_rules:
             findings.extend(check_rule14_sum_of_addition(conn, branch_unwrapped, scope, tables, columns, **ctx))
 

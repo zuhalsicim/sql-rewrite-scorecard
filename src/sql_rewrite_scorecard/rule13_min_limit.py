@@ -17,7 +17,7 @@ from sql_rewrite_scorecard.nullability import (
     resolve_column_ref,
 )
 from sql_rewrite_scorecard.sqlite_names import sqlite_name_key
-from sql_rewrite_scorecard.subquery_sites import is_ref_filtered_not_null, not_null_filtered_refs
+from sql_rewrite_scorecard.subquery_sites import has_total_row, is_ref_filtered_not_null, not_null_filtered_refs
 from sql_rewrite_scorecard.tokens import (
     CLAUSE_STOP_KEYWORDS,
     NON_ALIAS_KEYWORDS,
@@ -103,13 +103,16 @@ def _parse_first_order_item(branch_tokens: list[Token]) -> tuple[list[Token], bo
 
 def _resolve_order_alias(branch_tokens: list[Token], order_tokens: list[Token],) -> tuple[list[Token], bool]:
     """Resolve an unqualified ORDER BY alias, blocking uncertain bindings."""
-    if len(order_tokens) != 1 or order_tokens[0][0] not in ("WORD", "IDENT"):
+    if len(order_tokens) != 1 or order_tokens[0][0] not in ("WORD", "IDENT", "NUM"):
         return order_tokens, False
 
     if not is_word(branch_tokens, 0, "SELECT"):
         return order_tokens, False
 
     name = sqlite_name_key(order_tokens[0][1])
+    ordinal = order_tokens[0][0] == "NUM"
+    if ordinal and not name.isdecimal():
+        return order_tokens, False
     start = 1
 
     if is_word(branch_tokens, start, "DISTINCT", "ALL"):
@@ -135,7 +138,7 @@ def _resolve_order_alias(branch_tokens: list[Token], order_tokens: list[Token],)
     alias_found = False
     has_wildcard = False
 
-    for item in split_top_level_commas(branch_tokens[start:end]):
+    for position, item in enumerate(split_top_level_commas(branch_tokens[start:end]), 1):
         if item[-1] == ("OTHER", "*"):
             has_wildcard = True
 
@@ -165,6 +168,16 @@ def _resolve_order_alias(branch_tokens: list[Token], order_tokens: list[Token],)
             alias = value
             target = item[:-1]
 
+        if ordinal:
+            # A preceding star expands to an unknown number of output columns.
+            if has_wildcard:
+                return order_tokens, True
+            if name.lstrip("0") == str(position):
+                if parse_bare_column_ref(target) is None:
+                    return order_tokens, True
+                return unwrap_parens(target), False
+            continue
+
         if alias is not None:
             if sqlite_name_key(alias) == name:
                 alias_found = True
@@ -174,6 +187,8 @@ def _resolve_order_alias(branch_tokens: list[Token], order_tokens: list[Token],)
             if ref is not None and sqlite_name_key(ref[1]) == name:
                 matches.append(item)
 
+    if ordinal:
+        return order_tokens, True
     if not alias_found:
         return order_tokens, False
 
@@ -207,6 +222,7 @@ def check_rule13_min_limit(
     stmt_index: int,
     line: int,
     stmt_sql: str,
+    compound: bool = False,
 ) -> list[QueryFinding]:
     """Check Rule 13: ORDER BY x ASC LIMIT 1 / FETCH FIRST 1 ROW ONLY vs MIN(x)."""
     if not _has_limit_one(branch_tokens):
@@ -219,12 +235,29 @@ def check_rule13_min_limit(
     if not is_asc or not expr_tokens:
         return []
 
+    positional = len(expr_tokens) == 1 and expr_tokens[0][0] == "NUM" and expr_tokens[0][1].isdecimal()
+    if positional and has_nulls_last:
+        return _rule13_finding(
+            source, stmt_index, line, stmt_sql, format_tokens(expr_tokens), True,
+            "Allowed: ASC NULLS LAST places NULL values last regardless of the projected column.",
+            "rule13_sound_not_null",
+        )
+
+    # The final SELECT alone cannot establish nullability across the compound result.
+    if compound and positional:
+        return _rule13_finding(
+            source, stmt_index, line, stmt_sql, format_tokens(expr_tokens), False,
+            "Blocked: ORDER BY position has not been verified across all compound branches.",
+            "rule13_unsound_nullable",
+        )
+
     expr_tokens, unresolved_alias = _resolve_order_alias(
         branch_tokens, expr_tokens
     )
 
     if unresolved_alias:
         label = format_tokens(expr_tokens)
+        binding = "position" if expr_tokens[0][0] == "NUM" else "alias"
         return _rule13_finding(
             source,
             stmt_index,
@@ -232,7 +265,7 @@ def check_rule13_min_limit(
             stmt_sql,
             label,
             False,
-            f"Blocked: ORDER BY alias {label} cannot be resolved "
+            f"Blocked: ORDER BY {binding} {label} cannot be resolved "
             "to an unambiguous column.",
             "rule13_unsound_nullable",
         )
@@ -289,6 +322,9 @@ def check_rule13_min_limit(
     elif has_nulls_last:
         allowed, theorem = True, "rule13_sound_not_null"
         reason = f"Allowed: ORDER BY {info.label} ASC NULLS LAST places NULL values last, matching MIN({info.label})."
+    elif has_total_row(branch_tokens):
+        allowed, theorem = False, "rule13_unsound_nullable"
+        reason = f"Blocked: ROLLUP, CUBE or GROUPING SETS can introduce NULL for {info.label} after WHERE."
     elif filtered_not_null:
         allowed, theorem = True, "rule13_sound_not_null"
         reason = (
