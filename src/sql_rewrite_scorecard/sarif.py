@@ -21,6 +21,7 @@ RULE_DESCRIPTIONS: dict[str, str] = {
     "rule07": "NOT IN list containing literal NULL or nullable columns",
     "rule09": "COALESCE(x, 0) + y equivalence to COALESCE(x + y, 0)",
     "rule10": "Self-equality predicate (x = x) equivalence to TRUE",
+    "rule11": "EXCEPT / INTERSECT rewrite to NOT EXISTS / EXISTS",
     "rule12": "AVG(col) equivalence to SUM(col) / COUNT(*)",
     "rule13": "ORDER BY x ASC LIMIT 1 equivalence to MIN(x)",
     "rule14": "SUM(a + b) equivalence to SUM(a) + SUM(b)",

@@ -16,6 +16,7 @@ const TITLES = {
   rule05: "WHERE condition moved into the LEFT JOIN",
   rule07: "NOT IN (a, NULL) as <> a",
   rule10: "x = x as TRUE",
+  rule11: "EXCEPT / INTERSECT as NOT EXISTS / EXISTS",
   rule14: "SUM(a + b) as SUM(a) + SUM(b)",
 };
 

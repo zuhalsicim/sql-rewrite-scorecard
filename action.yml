@@ -22,7 +22,7 @@ inputs:
     required: false
     default: ""
   rules:
-    description: "Comma-separated rules to enforce (all, rule01, rule02, rule04, rule05, rule07, rule09, rule10, rule12, rule13, rule14, rule15, rule16)."
+    description: "Comma-separated rules to enforce (all, rule01, rule02, rule04, rule05, rule07, rule09, rule10, rule11, rule12, rule13, rule14, rule15, rule16)."
     required: false
     default: "all"
   sarif-file:

@@ -43,6 +43,7 @@ from sql_rewrite_scorecard.rewrite_rules import (
 )
 from sql_rewrite_scorecard.rule09_coalesce import check_rule09_coalesce_add
 from sql_rewrite_scorecard.rule10_where_filter import build_rule10_where_context
+from sql_rewrite_scorecard.rule11_set_operations import check_rule11_set_operations
 from sql_rewrite_scorecard.rule13_min_limit import check_rule13_min_limit
 from sql_rewrite_scorecard.rule16_null_comparison import check_rule16_null_comparison
 from sql_rewrite_scorecard.rule_sum import check_rule14_sum_of_addition
@@ -93,9 +94,14 @@ def _scan_block_extra_rules(
             )
         )
 
+    ctx = {"source": source, "stmt_index": stmt_index, "line": line, "stmt_sql": stmt_sql}
+    if "rule11" in active_rules:
+        findings.extend(
+            check_rule11_set_operations(conn, unwrapped[pos:], ctes, enclosing, tables, columns, **ctx)
+        )
     for branch in split_compound_branches(unwrapped[pos:]):
         branch_unwrapped = unwrap_parens(branch)
-        if is_word(branch_unwrapped, 0, "WITH"):
+        if is_word(branch_unwrapped, 0, "WITH") or len(split_compound_branches(branch_unwrapped)) > 1:
             findings.extend(
                 _scan_block_extra_rules(
                     conn,
@@ -115,7 +121,6 @@ def _scan_block_extra_rules(
         branch_analysis = analyze_query_tokens(branch_unwrapped, ctes)
         node = branch_analysis.outer
         scope = replace(node, enclosing=enclosing) if enclosing is not None else node
-        ctx = {"source": source, "stmt_index": stmt_index, "line": line, "stmt_sql": stmt_sql}
         if "rule02" in active_rules:
             findings.extend(check_rule02_count(conn, branch_unwrapped, scope, tables, columns, **ctx))
         where_clauses = (

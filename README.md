@@ -190,6 +190,7 @@ Full 10-rule verdicts, counterexamples, and Lean theorem names are in [SCORECARD
 | `rule05` | `OUTER JOIN ... WHERE r.col <op> ...` | `WHERE` filters a null-producing outer-join column with `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `LIKE`, or `BETWEEN` (excluding `IS NULL` and `IS NOT NULL`). | `rule05_unsound_outer_join` |
 | `rule07` | `x NOT IN (a, b, ...)` | A literal `NULL` drops every row. A nullable list column, including one made nullable by an outer join, drops rows where its value is `NULL`. | `rule07_not_in_with_null_always_false`, `rule07_unsound_nullable` |
 | `rule10` | `WHERE x = x` | Column `x` is nullable or null-extended by an outer join. | `rule10_unsound_nullable`, `rule10_sound_not_null` |
+| `rule11` | `SELECT x FROM r EXCEPT SELECT y FROM s` and `INTERSECT` | A compared column is nullable, null-extended by an outer join, `NULL` in a total row, next to an aggregate without `GROUP BY`, or cannot be verified; the collations or types differ; or `INTERSECT` is mixed with another set operator, because engines disagree on the order. A nullable column is allowed if `WHERE` filters out its `NULL`s. | `rule11_except_unsound_nullable`, `rule11_except_sound_not_null`, `rule11_intersect_unsound_nullable`, `rule11_intersect_sound_not_null` |
 | `rule14` | `SUM(a + b)` | A term is nullable, null-extended by an outer join, or cannot be verified. | Lean theorem not written yet |
 
 ### Action Inputs and Outputs
@@ -200,7 +201,7 @@ Full 10-rule verdicts, counterexamples, and Lean theorem names are in [SCORECARD
 | `dialect` | No | `"sqlite"` | How to read the schema file: `sqlite`, or `postgres` for the output of `pg_dump --schema-only`. |
 | `sql-file` | No | `""` | Path to a `.sql` file or a directory of `.sql` files to scan. |
 | `query` | No | `""` | Inline SQL query string to scan instead of `sql-file`. |
-| `rules` | No | `"all"` | Comma-separated rule IDs (`rule01`, `rule02`, `rule04`, `rule05`, `rule07`, `rule10`, `rule12`, `rule14`) or `"all"`. |
+| `rules` | No | `"all"` | Comma-separated rule IDs (`rule01`, `rule02`, `rule04`, `rule05`, `rule07`, `rule10`, `rule11`, `rule12`, `rule14`) or `"all"`. |
 | `fail-on-blocked` | No | `"true"` | Exit non-zero when any SQL rewrite check is blocked. Set to `"false"` for warning mode. |
 
 Outputs: `status` (`passed` or `blocked`), `passed` (`"true"` or `"false"`), `checked_count`, `blocked_count`, and `summary`.

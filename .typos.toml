@@ -8,3 +8,4 @@ extend-exclude = [
 [default.extend-words]
 # SQLite bytecode and SQL identifier fragments
 notnull = "notnull"
+DOUB = "DOUB"

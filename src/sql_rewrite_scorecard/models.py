@@ -16,6 +16,7 @@ SUPPORTED_RULES: tuple[str, ...] = (
     "rule07",
     "rule09",
     "rule10",
+    "rule11",
     "rule12",
     "rule13",
     "rule14",
@@ -94,7 +95,7 @@ class QueryFinding:
             return f"{self.outer_column} = {self.inner_column} OR {self.outer_column} <> {self.inner_column}"
         if self.rule == "rule05":
             return f"WHERE {self.outer_column} {self.inner_column}"
-        if self.rule == "rule10":
+        if self.rule in ("rule10", "rule11"):
             return f"{self.outer_column} {self.display_operator} {self.inner_column}"
         if self.rule == "rule12":
             return f"AVG({self.outer_column})"
