@@ -10,7 +10,7 @@ import sqlite3
 from sql_rewrite_scorecard.models import JoinNode, Token
 from sql_rewrite_scorecard.nullability import ColumnNullability, resolve_column_ref
 from sql_rewrite_scorecard.subquery_sites import has_total_row, is_ref_filtered_not_null, not_null_filtered_refs
-from sql_rewrite_scorecard.tokens import is_word
+from sql_rewrite_scorecard.tokens import is_punct, is_word
 
 
 def _is_real_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -41,6 +41,9 @@ def check_avg_filter(
     if isinstance(resolved, str):
         return None
     table, column, alias = resolved
+    # Filter matching ignores the database name, so main.a.x and temp.a.x look alike.
+    if any(is_punct(branch_tokens, i, ".") and is_punct(branch_tokens, i + 2, ".") for i in range(len(branch_tokens))):
+        return None
     refs = not_null_filtered_refs(branch_tokens)
     if not is_ref_filtered_not_null(refs, column, table, alias, len(scope.sources)):
         return None

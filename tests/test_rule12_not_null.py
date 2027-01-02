@@ -36,6 +36,16 @@ class TestRule12NotNullFilter(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_rule12_filter_on_another_database_is_blocked(self) -> None:
+        conn = load_db(["CREATE TABLE a (x REAL);"])
+        try:
+            conn.execute("CREATE TEMP TABLE a (x REAL)")
+            sql = "SELECT AVG(main.a.x) FROM main.a, temp.a WHERE temp.a.x IS NOT NULL"
+            found = scan_sql_text(conn, sql, rules="rule12")
+            self.assertEqual([item.allowed for item in found], [False])
+        finally:
+            conn.close() 
+
 
 if __name__ == "__main__":
     unittest.main()
