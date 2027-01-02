@@ -183,8 +183,10 @@ class Domains:
             return (schema, name)
         if schema == "public" and (None, name) in self.forbidden:
             return (None, name)
-        if schema is None and ("public", name) in self.forbidden:
-            return ("public", name)
+        if schema is None:
+            matches = [key for key in self.forbidden if key[1] == name]
+            if len(matches) == 1 and matches[0][0] == "public":
+                return matches[0]
         return None
 
     def forbids(
@@ -210,11 +212,16 @@ class Domains:
         self._apply(schema, domain, name)
 
     def _set_forbidden(self, domain: str | None, name: str, value: bool) -> None:
-        """Update domain nullability and synchronize matching unqualified/public aliases."""
-        self.forbidden[domain, name] = value
-        if domain is None and ("public", name) in self.forbidden:
+        """Update domain nullability on the canonical entry (and any existing public/unqualified alias)."""
+        target = (domain, name)
+        if target not in self.forbidden:
+            alias = self._resolve_key(domain, name)
+            if alias is not None:
+                target = alias
+        self.forbidden[target] = value
+        if target[0] is None and ("public", name) in self.forbidden:
             self.forbidden["public", name] = value
-        elif domain == "public" and (None, name) in self.forbidden:
+        elif target[0] == "public" and (None, name) in self.forbidden:
             self.forbidden[None, name] = value
 
     def _alter(self, schema: PostgresSchema, tokens: list[Token], idx: int) -> None:

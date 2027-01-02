@@ -294,6 +294,35 @@ class TestPostgresAlterTypeEdgeCases(unittest.TestCase):
                     self.assertEqual(len(findings), 1)
                     self.assertTrue(findings[0].allowed)
 
+    def test_ambiguous_unqualified_domain_stays_nullable(self) -> None:
+        for alter_kw in ("TYPE", "SET DATA TYPE"):
+            with self.subTest(alter_kw=alter_kw):
+                ddl = (
+                    "CREATE SCHEMA other;\n"
+                    "CREATE DOMAIN public.d AS INT NOT NULL;\n"
+                    "CREATE DOMAIN other.d AS INT;\n"
+                    "CREATE TABLE t (x INT);\n"
+                    f"ALTER TABLE t ALTER COLUMN x {alter_kw} d;"
+                )
+                self._rule10_blocked(ddl)
+
+    def test_alter_domain_alias_preserves_inherited_base_type(self) -> None:
+        for domain_decl, alter_target in (
+            ("CREATE DOMAIN public.e AS d;", "e"),
+            ("CREATE DOMAIN e AS d;", "public.e"),
+        ):
+            with self.subTest(domain_decl=domain_decl, alter_target=alter_target):
+                ddl = (
+                    "CREATE DOMAIN d AS INT NOT NULL;\n"
+                    f"{domain_decl}\n"
+                    f"ALTER DOMAIN {alter_target} DROP NOT NULL;\n"
+                    "CREATE TABLE t (x public.e, y e);"
+                )
+                schema = PostgresSchema()
+                schema.read(ddl)
+                self.assertTrue(schema.tables[None, "t"].columns["x"].not_null)
+                self.assertTrue(schema.tables[None, "t"].columns["y"].not_null)
+
 
 if __name__ == "__main__":
     unittest.main()
