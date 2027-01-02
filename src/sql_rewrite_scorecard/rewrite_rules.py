@@ -23,6 +23,7 @@ from sql_rewrite_scorecard.rule01_not_in import (
     evaluate_not_in_site,
     rule01_theorem,
 )
+from sql_rewrite_scorecard.rule12_filter import check_avg_filter
 from sql_rewrite_scorecard.rule_tautology import check_rule04_expr, check_rule10_self_equality
 from sql_rewrite_scorecard.sqlite_names import ref_key
 from sql_rewrite_scorecard.subquery_sites import is_ref_filtered_not_null, not_null_filtered_refs
@@ -465,14 +466,18 @@ def check_rule12_avg(
                 )
                 continue
             info = inspect_column_nullability(conn, col_ref, node, tables, columns)
+            bound_scope = resolve_binding_scope(col_ref, node)
+            verdict = check_avg_filter(conn, branch_tokens, col_ref, bound_scope, tables, columns, info)
             if info.error is not None:
                 allowed, theorem, reason = False, "rule12_unsound_nullable", info.error
-            elif resolve_binding_scope(col_ref, node) is not node:
+            elif bound_scope is not node:
                 allowed, theorem = False, "rule12_unsound_nullable"
                 reason = (
                     f"Blocked: {info.label} binds to an enclosing query; "
                     f"AVG({info.label}) aggregates the outer query while COUNT(*) aggregates the inner query."
                 )
+            elif verdict:
+                allowed, theorem, reason = verdict
             elif not info.is_not_null:
                 allowed, theorem = False, "rule12_unsound_nullable"
                 reason = (
