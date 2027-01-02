@@ -126,20 +126,31 @@ def read_column_type(tokens: list[Token]) -> tuple[str | None, str] | None:
 
 _PG_BUILTIN_TYPES = frozenset(
     {
-        "aclitem", "bigint", "bigserial", "bit", "bool", "boolean", "box", "bpchar", "bytea",
-        "char", "character", "cid", "cidr", "circle", "date", "daterange", "datemultirange",
-        "decimal", "float4", "float8", "inet", "int", "int2", "int2vector", "int4",
-        "int4multirange", "int4range", "int8", "int8multirange", "int8range", "integer",
-        "interval", "json", "jsonb", "jsonpath", "line", "lseg", "macaddr", "macaddr8",
-        "money", "name", "numeric", "nummultirange", "numrange", "oid", "oidvector", "path",
-        "pg_lsn", "pg_snapshot", "point", "polygon", "real", "regclass", "regcollation",
-        "regconfig", "regdictionary", "regnamespace", "regoper", "regoperator", "regproc",
-        "regprocedure", "regrole", "regtype", "serial", "smallint", "smallserial", "text",
-        "tid", "time", "timestamp", "timestamptz", "timetz", "tsmultirange", "tsquery",
-        "tsrange", "tstzmultirange", "tstzrange", "tsvector", "txid_snapshot", "uuid",
-        "varbit", "varchar", "xid", "xid8", "xml",
+        "abstime", "aclitem", "any", "anyarray", "anycompatible", "anycompatiblearray",
+        "anycompatiblemultirange", "anycompatiblenonarray", "anyelement", "anyenum",
+        "anymultirange", "anynonarray", "anyrange", "bigint", "bigserial", "bit", "bool",
+        "boolean", "box", "bpchar", "bytea", "char", "character", "cid", "cidr", "circle",
+        "cstring", "date", "datemultirange", "daterange", "dec", "decimal", "double",
+        "event_trigger", "float", "float4", "float8", "gtsvector", "inet", "int", "int2",
+        "int2vector", "int4", "int4multirange", "int4range", "int8", "int8multirange",
+        "int8range", "integer", "internal", "interval", "json", "jsonb", "jsonpath", "line",
+        "lseg", "macaddr", "macaddr8", "money", "name", "nchar", "numeric", "nummultirange",
+        "numrange", "nvarchar", "oid", "oidvector", "opaque", "path", "point", "polygon",
+        "real", "record", "refcursor", "regclass", "regcollation", "regconfig",
+        "regdictionary", "regnamespace", "regoper", "regoperator", "regproc",
+        "regprocedure", "regrole", "regtype", "reltime", "serial", "serial2", "serial4",
+        "serial8", "smallint", "smallserial", "smgr", "text", "tid", "time", "timestamp",
+        "timestamptz", "timetz", "tinterval", "trigger", "tsmultirange", "tsquery",
+        "tsrange", "tstzmultirange", "tstzrange", "tsvector", "txid_snapshot", "unknown",
+        "uuid", "varbit", "varchar", "void", "xid", "xid8", "xml",
     }
 )
+
+
+def _is_uncertain_builtin(name: str) -> bool:
+    """Return True when an unqualified name may resolve to a pg_catalog built-in, alias, or array type."""
+    lowered = name.lower()
+    return lowered in _PG_BUILTIN_TYPES or lowered.startswith(("_", "pg_"))
 
 
 class Domains:
@@ -166,7 +177,7 @@ class Domains:
         return False
 
     def _resolve_key(self, schema: str | None, name: str) -> tuple[str | None, str] | None:
-        if schema is None and name.lower() in _PG_BUILTIN_TYPES:
+        if schema is None and _is_uncertain_builtin(name):
             return None
         if (schema, name) in self.forbidden:
             return (schema, name)

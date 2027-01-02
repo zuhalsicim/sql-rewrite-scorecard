@@ -270,6 +270,30 @@ class TestPostgresAlterTypeEdgeCases(unittest.TestCase):
                 self.assertEqual(len(findings), 1)
                 self.assertTrue(findings[0].allowed)
 
+    def test_sql_aliases_and_builtin_array_names_stay_nullable_when_unqualified(self) -> None:
+        for domain_decl, unqual_type, qual_type in (
+            ('CREATE DOMAIN public."float" AS INT NOT NULL;', "float", 'public."float"'),
+            ("CREATE DOMAIN public.dec AS INT NOT NULL;", "dec", "public.dec"),
+            ("CREATE DOMAIN public._int4 AS INT NOT NULL;", "_int4", "public._int4"),
+        ):
+            for alter_kw in ("TYPE", "SET DATA TYPE"):
+                with self.subTest(unqual_type=unqual_type, alter_kw=alter_kw):
+                    self._rule10_blocked(
+                        f"{domain_decl}\nCREATE TABLE t (x INT);\n"
+                        f"ALTER TABLE t ALTER COLUMN x {alter_kw} {unqual_type};"
+                    )
+
+                    conn = sqlite3.connect(":memory:")
+                    self.addCleanup(conn.close)
+                    load_postgres_schema(
+                        conn,
+                        f"{domain_decl}\nCREATE TABLE t (x INT);\n"
+                        f"ALTER TABLE t ALTER COLUMN x {alter_kw} {qual_type};",
+                    )
+                    findings = scan_sql_text(conn, "SELECT * FROM t WHERE x = x", rules="rule10")
+                    self.assertEqual(len(findings), 1)
+                    self.assertTrue(findings[0].allowed)
+
 
 if __name__ == "__main__":
     unittest.main()
