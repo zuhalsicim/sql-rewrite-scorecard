@@ -9,16 +9,22 @@ import unittest
 
 from schema_gate import scan_sql_text
 
-from tests._helpers import multi_rule_schema_conn
+from tests._helpers import load_db
 
 
 class TestRule12NotNullFilter(unittest.TestCase):
     def test_rule12_avg_is_not_null_filter(self) -> None:
-        conn = multi_rule_schema_conn()
+        conn = load_db(
+            [
+                "CREATE TABLE s (id INT NOT NULL);",
+                "CREATE TABLE m (id INT NOT NULL, x REAL NOT NULL, note REAL, num INTEGER);",
+            ]
+        )
         try:
             for sql, expected in (
                 ("SELECT AVG(m.note) FROM m WHERE m.note IS NOT NULL", True),
                 ("SELECT AVG(m.x) FROM s LEFT JOIN m ON s.id = m.id WHERE m.x IS NOT NULL", True),
+                ("SELECT AVG(m.num) FROM m WHERE m.num IS NOT NULL", False),
                 ("SELECT AVG(m.note) FROM m WHERE m.note IS NOT NULL OR m.id = 1", False),
                 ("SELECT (SELECT AVG(s.id) FROM m WHERE s.id IS NOT NULL) FROM s", False),
                 ("SELECT AVG(m.note) OVER () FROM m WHERE m.note IS NOT NULL GROUP BY ROLLUP(m.note)", False),
