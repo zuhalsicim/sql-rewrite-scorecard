@@ -9,6 +9,7 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 
 ### Fixed
 - Rule 9 no longer reports a call that belongs to the operator before it, as in `2 * COALESCE(x, 0) + y`.
+- Rule 16 now flags simple `CASE <expr> WHEN NULL THEN ...` comparisons, which compare the operand with `=` and never match a row (#136).
 
 ## [1.9.0] - 2026-12-29
 
